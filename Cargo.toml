@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "xcoin-wallet-ffi",
+    "xcoin-wallet-core",
+    "xcoin-wallet-cli",
+]
+resolver = "3"
