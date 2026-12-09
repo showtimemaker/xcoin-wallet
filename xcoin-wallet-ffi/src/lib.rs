@@ -31,6 +31,7 @@ impl Hrp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FfiError {
     InvalidSeedLength,
+    InvalidAccountIndex,
     InvalidPublicKeyLength,
     InvalidSecretKeyLength,
     InvalidSignatureLength,
@@ -45,6 +46,9 @@ impl fmt::Display for FfiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FfiError::InvalidSeedLength => write!(f, "seed must contain 32 to 64 bytes"),
+            FfiError::InvalidAccountIndex => {
+                write!(f, "account index must use the 4-byte or 256-byte encoding")
+            }
             FfiError::InvalidPublicKeyLength => {
                 write!(f, "invalid ML-DSA public key length")
             }
@@ -276,17 +280,16 @@ fn shake256_domain(key: &[u8], domain: &[u8], out: &mut [u8]) {
     }
 }
 
-fn derive_child_seed(seed: &Seed, index: u32) -> Zeroizing<[u8; 32]> {
+fn derive_child_seed(seed: &Seed, index_bytes: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut master = Zeroizing::new([0u8; 32]);
     shake256_domain(seed.as_slice(), PQ_MASTER_DOMAIN, &mut master[..]);
 
-    let index_le = index.to_le_bytes();
     let mut child = Zeroizing::new([0u8; 32]);
     unsafe {
         let mut ctx = Shake256IncCtx { ctx: [0; 26] };
         shake256_inc_init(&mut ctx);
         shake256_inc_absorb(&mut ctx, master.as_ptr(), master.len());
-        shake256_inc_absorb(&mut ctx, index_le.as_ptr(), index_le.len());
+        shake256_inc_absorb(&mut ctx, index_bytes.as_ptr(), index_bytes.len());
         shake256_inc_absorb(&mut ctx, PQ_CHILD_DOMAIN.as_ptr(), PQ_CHILD_DOMAIN.len());
         shake256_inc_finalize(&mut ctx);
         shake256_inc_squeeze(child.as_mut_ptr(), child.len(), &mut ctx);
@@ -303,9 +306,12 @@ fn derive_slh_seed(child: &[u8]) -> Zeroizing<Vec<u8>> {
 
 fn derive_key_material(
     seed: &Seed,
-    index: u32,
+    index_bytes: &[u8],
 ) -> Result<(MldsaKeyPair, [u8; 32], [u8; SLH_DSA_PUBLIC_KEY_BYTES]), FfiError> {
-    let child = derive_child_seed(seed, index);
+    if index_bytes.len() != 4 && index_bytes.len() != 256 {
+        return Err(FfiError::InvalidAccountIndex);
+    }
+    let child = derive_child_seed(seed, index_bytes);
 
     let mut public_bytes = [0u8; ML_DSA_PUBLIC_KEY_BYTES];
     let mut secret_bytes = vec![0u8; ML_DSA_SECRET_KEY_BYTES];
@@ -346,16 +352,49 @@ fn derive_key_material(
 }
 
 pub fn derive_keypair(seed: &Seed, index: u32) -> Result<MldsaKeyPair, FfiError> {
-    Ok(derive_key_material(seed, index)?.0)
+    Ok(derive_key_material(seed, &index.to_le_bytes())?.0)
 }
 
 pub fn derive_keys(seed: &Seed, index: u32) -> Result<DerivedKeys, FfiError> {
-    let (keypair, pq_hash, slh_public_key) = derive_key_material(seed, index)?;
+    let (keypair, pq_hash, slh_public_key) = derive_key_material(seed, &index.to_le_bytes())?;
     Ok(DerivedKeys {
         mldsa_public_key: keypair.public_key,
         pq_hash,
         slh_public_key,
     })
+}
+
+pub fn derive_keypair_from_index_bytes(
+    seed: &Seed,
+    index_bytes: &[u8],
+) -> Result<MldsaKeyPair, FfiError> {
+    Ok(derive_key_material(seed, index_bytes)?.0)
+}
+
+pub fn derive_keys_from_index_bytes(
+    seed: &Seed,
+    index_bytes: &[u8],
+) -> Result<DerivedKeys, FfiError> {
+    let (keypair, pq_hash, slh_public_key) = derive_key_material(seed, index_bytes)?;
+    Ok(DerivedKeys {
+        mldsa_public_key: keypair.public_key,
+        pq_hash,
+        slh_public_key,
+    })
+}
+
+pub fn derive_slh_seed_from_index_bytes(
+    seed: &Seed,
+    index_bytes: &[u8],
+) -> Result<Zeroizing<[u8; SLH_DSA_SEED_BYTES]>, FfiError> {
+    if index_bytes.len() != 4 && index_bytes.len() != 256 {
+        return Err(FfiError::InvalidAccountIndex);
+    }
+    let child = derive_child_seed(seed, index_bytes);
+    let seed = derive_slh_seed(&child[..]);
+    let mut fixed = [0u8; SLH_DSA_SEED_BYTES];
+    fixed.copy_from_slice(seed.as_slice());
+    Ok(Zeroizing::new(fixed))
 }
 
 pub fn verify_mldsa_signature(
