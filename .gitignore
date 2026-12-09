@@ -1,5 +1,4 @@
 # Build the native tool yourself with ./build.sh — never ship a prebuilt binary.
-/xcoin-wallet
 *.o
 
 # Python
@@ -11,3 +10,9 @@ __pycache__/
 *.mmm
 card-*.auth
 *.plaintext-backup
+
+# Rust
+/target/
+**/*.rs.bk
+Cargo.lock
+
