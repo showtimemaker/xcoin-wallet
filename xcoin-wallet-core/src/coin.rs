@@ -220,6 +220,53 @@ pub fn plan_payment(
     Ok(plan)
 }
 
+pub fn plan_payment_fixed(
+    mature: &[Utxo],
+    amount: Satoshis,
+    fixed_fee: Satoshis,
+) -> Result<Vec<PaymentPart>, CoreError> {
+    let mut coins = mature.to_vec();
+    coins.sort_by(|left, right| right.amount.cmp(&left.amount));
+    let mut selected = Vec::new();
+    let mut total = 0u64;
+    for coin in coins {
+        selected.push(coin.clone());
+        total = total
+            .checked_add(coin.amount.0)
+            .ok_or_else(|| CoreError::Transaction("UTXO total overflow".to_string()))?;
+        let required = amount
+            .0
+            .checked_add(fixed_fee.0)
+            .ok_or_else(|| CoreError::Transaction("fee total overflow".to_string()))?;
+        if total >= required {
+            let change = total
+                .checked_sub(amount.0)
+                .and_then(|value| value.checked_sub(fixed_fee.0))
+                .unwrap_or(0);
+            let change = if change > 0 && change < DUST_CHANGE_SAT {
+                Satoshis(0)
+            } else {
+                Satoshis(change)
+            };
+            let fee = if change == Satoshis(0) && total - amount.0 < fixed_fee.0 {
+                Satoshis(total - amount.0)
+            } else {
+                fixed_fee
+            };
+            return Ok(vec![PaymentPart {
+                inputs: selected,
+                payment: amount,
+                fee,
+                change,
+            }]);
+        }
+    }
+    Err(CoreError::Transaction(format!(
+        "insufficient spendable funds: have {} XID",
+        Satoshis(total).to_xid_string()
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

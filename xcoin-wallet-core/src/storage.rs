@@ -578,9 +578,10 @@ pub fn decode_mmm5_seed(
 
 pub fn write_wallet_atomic(path: &Path, blob: &[u8]) -> Result<(), CoreError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent_exists = parent.exists();
     fs::create_dir_all(parent).map_err(CoreError::Io)?;
     #[cfg(unix)]
-    {
+    if !parent_exists {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(CoreError::Io)?;
     }

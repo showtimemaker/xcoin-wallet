@@ -4,3 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+rpassword = "7"
+serde_json = "1"
+zeroize = "1.9"
+xcoin-wallet-core = { path = "../xcoin-wallet-core" }
+
+[dev-dependencies]
+tempfile = "3"

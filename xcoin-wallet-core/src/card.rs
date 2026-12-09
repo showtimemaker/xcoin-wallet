@@ -896,6 +896,56 @@ pub fn make_card_permanent(
     store.update(uid, &updates)
 }
 
+pub fn factory_reset_card(
+    transport: Box<dyn CardTransport>,
+    store: &mut dyn CardKeyStore,
+) -> Result<CardAuthRecord, CoreError> {
+    let mut card = Ntag424::from_transport(transport)?;
+    let uid = card
+        .uid()?
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let record = store.load(&uid)?;
+    if record.permanent {
+        return Err(CoreError::Card(
+            "this card is permanently sealed and cannot be reset".to_string(),
+        ));
+    }
+    let master_key = record
+        .master_key
+        .as_ref()
+        .ok_or_else(|| CoreError::Card("card is sealed or has no factory-reset key".to_string()))?;
+    let write_key = record
+        .write_key
+        .as_ref()
+        .ok_or_else(|| CoreError::Card("card is sealed or has no factory-reset key".to_string()))?;
+
+    let master_bytes = hex::decode(master_key.as_str())
+        .map_err(|_| CoreError::Card("invalid master key in card auth record".to_string()))?;
+    let write_bytes = hex::decode(write_key.as_str())
+        .map_err(|_| CoreError::Card("invalid write key in card auth record".to_string()))?;
+    if master_bytes.len() != 16 || write_bytes.len() != 16 {
+        return Err(CoreError::Card(
+            "invalid key length in card auth record".to_string(),
+        ));
+    }
+
+    card.authenticate_ev2(KEY_WRITE, &write_bytes)?;
+    card.write_full(CARD_FILE, FACTOR_OFFSET, &[0u8; FACTOR_LEN])?;
+
+    card.authenticate_ev2(KEY_APP_MASTER, &master_bytes)?;
+    let read_key = hex::decode(record.read_key.as_str())
+        .map_err(|_| CoreError::Card("invalid read key in card auth record".to_string()))?;
+    card.change_key_diff(KEY_READ, &FACTORY_KEY, &read_key, 1)?;
+    card.change_key_diff(KEY_WRITE, &FACTORY_KEY, &write_bytes, 1)?;
+    card.change_key_same(KEY_APP_MASTER, &FACTORY_KEY, 1)?;
+
+    let mut updates = HashMap::new();
+    updates.insert("state".to_string(), Some("reset".to_string()));
+    store.update(&uid, &updates)
+}
+
 pub fn random_card_factor() -> CardFactor {
     CardFactor::generate()
 }

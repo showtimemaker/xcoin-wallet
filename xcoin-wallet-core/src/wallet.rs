@@ -7,8 +7,8 @@ use crate::address::{DerivedAddress, Network, derive_address};
 use crate::error::CoreError;
 use crate::seed::Seed;
 use crate::storage::{
-    WalletFormat, decode_mmm1, decode_mmm4, decode_mmm5_seed, detect_wallet_format, encode_mmm1,
-    read_seed, write_wallet_atomic,
+    WalletFormat, decode_mmm1, decode_mmm2, decode_mmm4, decode_mmm5_seed, detect_wallet_format,
+    encode_mmm1, read_seed, write_wallet_atomic,
 };
 use crate::transaction::{PrevOut, sign_v3_transaction};
 
@@ -113,6 +113,23 @@ impl Wallet {
         Ok(Wallet {
             path: path.to_path_buf(),
             seed,
+            network,
+        })
+    }
+
+    pub fn open_mmm2(
+        path: impl AsRef<Path>,
+        factor: &[u8],
+        passphrase: &str,
+        network: Network,
+    ) -> Result<Self, CoreError> {
+        let path = path.as_ref();
+        let blob = std::fs::read(path)?;
+        let bytes = decode_mmm2(&blob, factor, passphrase)?;
+        let seed = Seed::from_bytes(bytes.as_slice())?;
+        Ok(Wallet {
+            path: path.to_path_buf(),
+            seed: Zeroizing::new(seed),
             network,
         })
     }

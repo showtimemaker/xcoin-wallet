@@ -230,6 +230,18 @@ impl ExplorerRpc {
         Ok(hrp)
     }
 
+    pub fn scan_address(&self, address: &str) -> Result<Value, CoreError> {
+        let out = self.get_json(&format!("/api/utxos/{address}"), Duration::from_secs(300))?;
+        let height = out.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let utxos = out
+            .get("utxos")
+            .or_else(|| out.get("unspents"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(json!({"height": height, "unspents": utxos}))
+    }
+
     fn get_json(&self, path: &str, timeout: Duration) -> Result<Value, CoreError> {
         let response = self
             .client
