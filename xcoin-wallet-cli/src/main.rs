@@ -1,6 +1,10 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{self, IsTerminal, Read};
+use std::fs;
+use std::io::{self, IsTerminal};
+#[cfg(unix)]
+use std::fs::File;
+#[cfg(unix)]
+use std::io::Read;
 #[cfg(unix)]
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
@@ -448,12 +452,20 @@ fn resolve_network(cli: &Cli) -> Result<Network, String> {
     Ok(Network::Mainnet)
 }
 
+#[cfg(unix)]
 fn read_passphrase_fd(fd: i32) -> Result<String, String> {
     let mut file = unsafe { std::mem::ManuallyDrop::new(File::from_raw_fd(fd)) };
     let mut text = String::new();
     file.read_to_string(&mut text)
         .map_err(|error| format!("cannot read passphrase file descriptor {fd}: {error}"))?;
     Ok(text.trim_end_matches(&['\r', '\n'][..]).to_string())
+}
+
+#[cfg(not(unix))]
+fn read_passphrase_fd(fd: i32) -> Result<String, String> {
+    Err(format!(
+        "--passphrase-fd is not supported on this platform (descriptor {fd})"
+    ))
 }
 
 fn read_passphrase(cli: &Cli, prompt: &str) -> Result<String, String> {
