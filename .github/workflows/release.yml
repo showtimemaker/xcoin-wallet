@@ -1,0 +1,226 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: linux
+            arch: x64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            exe_suffix: ""
+          - platform: linux-arm64
+            os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            exe_suffix: ""
+          - platform: macos-x64
+            os: macos
+            arch: x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            exe_suffix: ""
+          - platform: macos-arm64
+            os: macos
+            arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            exe_suffix: ""
+          - platform: windows-x64
+            os: windows
+            arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe_suffix: ".exe"
+          - platform: windows-arm64
+            os: windows
+            arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            exe_suffix: ".exe"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Validate stable release tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must use the format vX.Y.Z (got: $RELEASE_TAG)"
+            exit 1
+          fi
+
+      - name: Install Linux build dependencies
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libpcsclite-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set release package versions
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if command -v python3 >/dev/null 2>&1; then
+            PYTHON=python3
+          else
+            PYTHON=python
+          fi
+          "$PYTHON" - <<'PY'
+          import os
+          from pathlib import Path
+
+          version = os.environ["RELEASE_TAG"][1:]
+          files = [
+              Path("xcoin-wallet-cli/Cargo.toml"),
+              Path("xcoin-wallet-core/Cargo.toml"),
+              Path("xcoin-wallet-ffi/Cargo.toml"),
+          ]
+
+          for path in files:
+              text = path.read_text()
+              updated = text.replace(
+                  'version = "0.1.0"',
+                  f'version = "{version}"',
+                  1,
+              )
+              if updated == text:
+                  raise SystemExit(f"could not set package version in {path}")
+              path.write_text(updated)
+          PY
+
+      - name: Run tests
+        run: cargo test --workspace --target ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --package xcoin-wallet-cli --target ${{ matrix.target }}
+
+      - name: Smoke test binary
+        shell: bash
+        run: |
+          binary="target/${{ matrix.target }}/release/xcoin-wallet-cli${{ matrix.exe_suffix }}"
+          "$binary" --version
+          "$binary" --help >/dev/null
+
+      - name: Package release archive
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          binary="target/${{ matrix.target }}/release/xcoin-wallet-cli${{ matrix.exe_suffix }}"
+          archive_name="xcoin-wallet-cli-${RELEASE_TAG}-${{ matrix.platform }}"
+
+          mkdir -p dist artifacts
+          cp "$binary" "dist/xcoin-wallet-cli${{ matrix.exe_suffix }}"
+
+          if [[ "${{ matrix.os }}" == "windows" ]]; then
+            if command -v python3 >/dev/null 2>&1; then
+              PYTHON=python3
+            else
+              PYTHON=python
+            fi
+            "$PYTHON" - <<PY
+          import zipfile
+          from pathlib import Path
+
+          archive = Path("artifacts/${archive_name}.zip")
+          source = Path("dist/xcoin-wallet-cli.exe")
+          with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as package:
+              package.write(source, arcname="xcoin-wallet-cli.exe")
+          PY
+          else
+            tar -C dist -czf "artifacts/${archive_name}.tar.gz" "xcoin-wallet-cli"
+          fi
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcoin-wallet-cli-${{ matrix.platform }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Validate release tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must use the format vX.Y.Z (got: $RELEASE_TAG)"
+            exit 1
+          fi
+
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: xcoin-wallet-cli-*
+          path: release
+          merge-multiple: true
+
+      - name: Verify and checksum release archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive_count="$(find release -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d ' ')"
+          if [[ "$archive_count" != "6" ]]; then
+            echo "::error::Expected 6 platform archives, found ${archive_count}"
+            find release -maxdepth 1 -type f -print
+            exit 1
+          fi
+
+          cd release
+          find . -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print0 \
+            | sort -z \
+            | xargs -0 sha256sum \
+            | sed 's#  \./#  #' > SHA256SUMS.txt
+
+      - name: Create or update GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" release/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "xcoin-wallet-cli ${RELEASE_TAG}" \
+              --notes "Automated cross-platform build for ${RELEASE_TAG}" \
+              --generate-notes
+          fi
