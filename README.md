@@ -2,373 +2,394 @@
 
 A minimal, auditable **post-quantum** command-line wallet for xCoin (XID).
 
-Every Xcoin address is a witness v3 script tree over **post-quantum keys only**: an
-**ML-DSA-65** (FIPS 204) leaf plus an **SLH-DSA-SHA2-128s** (FIPS 205, hash-based)
-fallback leaf from the same key position. Addresses look like `xpa1r…` (`txa1r…` on
-testnet A). There is no non-quantum spend path — coins can only be moved with a real
-post-quantum signature (this wallet signs through the ML-DSA-65 leaf).
+## Features
 
-> **What works today: everything.** Identity and forum sign-in (`identity`,
-> `signmessage` — the `xid1…` key at index 101 that minedifferent.com verifies),
-> wallet creation, encryption, backup, card wallets — and, since 2026-09-24, the
-> **full witness v3 payment path**: `address` derives the live chains' `xpa1r…`/
-> `txa1r…` form and `send` signs the v3 tagged sighash offline. The keytool
-> replays the node's own golden vectors (`./xcoin-wallet _v3vectors`) and the
-> path is proven on-chain: testnet A accepted and mined its first keytool-signed
-> v3 spends (txids `88665c29…`, `f035c14d…`, `cd5b6f71…`) the day it landed.
-> With `--explorer https://superknet.com` the wallet needs **no node at all**:
-> balances and fees come from the explorer's public API, transactions are built
-> and signed on this Mac, and the explorer relays the one signed transaction.
+- **Post-quantum only.** Every Xcoin address is a witness v3 script tree over
+  **post-quantum keys only**: an **ML-DSA-65** (FIPS 204) leaf plus an
+  **SLH-DSA-SHA2-128s** (FIPS 205, hash-based) fallback leaf from the same key
+  position. Addresses look like `xpa1r…` (`txa1r…` on testnet A). There is no
+  non-quantum spend path — coins move only with a real post-quantum signature
+  (through the ML-DSA-65 leaf). See "Addresses" below.
+- **Deterministic, self-custody.** One 256-bit seed is your entire wallet: it
+  always regenerates the same keys and addresses, so the seed alone is a
+  complete backup — and anyone who has it controls the coins.
+- **Offline signing — the seed never touches the node.** Derivation and signing
+  happen inside this binary, built from the node's own PQClean sources (vendored
+  in `pqcrypto/` and compiled in by `xcoin-wallet-ffi`), so they are the
+  identical code paths the node validates. The node's former
+  `pqderiveaddress` / `pqsignrawtransaction` RPCs (removed 2026-09-14) are
+  replaced by this CLI.
+- **Proven on-chain.** Since 2026-09-24 the full witness v3 payment path works:
+  `address` derives the live chains' form and `send` signs the v3 tagged sighash
+  offline.
+- **No node needed.** With no local node configured, balances and fees come
+  from the public explorer (`https://superknet.com`) API, transactions are built
+  and signed on your machine, and the explorer relays the one signed
+  transaction. Creating a key and receiving coins work with no node at all.
+- **Forum identity.** Every key also has an `xid1…` handle — the identity the
+  MineDifferent forum verifies.
+- **Hardware-key option.** Bind the wallet to an NTAG 424 DNA card so the seed
+  is sealed in the chip and never displayed. See "Hardware-key wallets" below.
+- **Encrypted `.mmm` wallet files** — scrypt-derived SHAKE-256 encryption with an
+  HMAC-SHA256 tamper tag; optional passphrase, legacy plaintext migration.
+- **Full wallet CLI** — balance/UTXOs with maturity status, coin selection,
+  fee estimation, `--dry-run`, `--json` everywhere.
+- **Exact-decimal amounts end-to-end** — no floating point ever touches a value
+  that gets signed.
 
-The wallet is fully **deterministic and self-custody**: one 256-bit seed is your entire
-wallet. The same seed always regenerates the same keys and addresses, so the seed alone
-is a complete backup — and anyone who has it controls the coins.
+## Quick Start
 
-Two pieces:
+### Download from release
 
-| Piece | File | Role |
-|---|---|---|
-| Native keytool | `xcoin-wallet.cpp` → `./xcoin-wallet` | Offline key/address derivation, built from the node's own PQClean sources |
-| Wallet CLI | `wallet_cli.py` via `./xcoin-wallet-cli` | Full wallet: balance, UTXOs, send, history, backup — via your own node's RPC, or node-less with `--explorer` |
-| Card module | `card_seed.py` | NTAG 424 DNA hardware-key support (optional; needs `pyscard` + `cryptography`) |
-
-The CLI derives and signs offline in the native keytool, which is built from the
-node's own PQClean sources (vendored in `pqcrypto/`) — so derivation and signing
-are the identical code paths the node itself validates. The node's former
-`pqderiveaddress` and `pqsignrawtransaction` RPCs were removed on 2026-09-14;
-the keytool is their replacement, and keys never touch the node.
-
-## Build & install
-
-Requires Xcode Command Line Tools on an Apple Silicon Mac. The repository is
-standalone: the node's PQClean ML-DSA-65 and SLH-DSA-SHA2-128s sources are vendored in
-`pqcrypto/` (provenance in `pqcrypto/*/PQCLEAN`), so a fresh clone builds with no other
-tree present. If you do have the xCoin node source,
-`NEX=/path/to/it ./build.sh` builds against the node's copy instead, so wallet and
-node can never drift.
+Grab the binary for your platform from
+[github.com/SystemThreat/xcoin-wallet/releases](https://github.com/SystemThreat/xcoin-wallet/releases)
+— `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, `windows-x64`,
+`windows-arm64` — check it against `SHA256SUMS.txt`, and put
+`xcoin-wallet-cli` somewhere on your `PATH`:
 
 ```bash
-./build.sh               # builds the native keytool ./xcoin-wallet
-./install.sh             # symlinks into ~/.local/bin (PREFIX=… to change)
+# macOS (Apple Silicon) example, for tag v0.1.1:
+curl -LO https://github.com/SystemThreat/xcoin-wallet/releases/download/v0.1.1/xcoin-wallet-cli-v0.1.1-macos-arm64.tar.gz
+curl -LO https://github.com/SystemThreat/xcoin-wallet/releases/download/v0.1.1/SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS.txt          # Linux: sha256sum -c SHA256SUMS.txt
+tar xzf xcoin-wallet-cli-v0.1.1-macos-arm64.tar.gz
+sudo install -m 755 xcoin-wallet-cli /usr/local/bin/
 ```
 
-`install.sh` installs the Python CLI as **`xcoin-wallet`** (the final command) and the
-native binary as **`xcoin-keytool`**. In-tree names are unchanged, and it refuses to
-overwrite anything it didn't create.
+Building from source instead requires a Rust toolchain:
+`cargo build --release --package xcoin-wallet-cli` (binary in `target/release/`).
 
-## Create your wallet OFFLINE (recommended)
+### Create your wallet
 
-```bash
-# 1. Go offline: turn OFF Wi-Fi and unplug Ethernet.
+`create` is fully offline (it never touches the network) and prints your seed
+and first address. **It writes no wallet file — the seed is the only copy**, so
+write it down before doing anything else:
 
-# 2. Create the wallet (default: ~/.xcoin/wallet.mmm, encrypted, chmod 600).
-#    You'll be offered an encryption passphrase — take it.
-xcoin-wallet new --offline
+```
+# 1. Ideally on a machine that is offline (Wi-Fi off).
+xcoin-wallet-cli create                  # alias: new — prints the seed + your xpa1r… address
 
-# 3. WRITE THE SEED DOWN on paper or metal, then press Enter —
-#    the wallet wipes the seed from your screen AND scrollback.
+# 2. WRITE THE 64-hex SEED DOWN on paper/metal. Lose it and the coins are gone.
+
+# 3. Now write the encrypted wallet file (~/.xcoin/wallet.mmm) from the seed:
+xcoin-wallet-cli restore                 # hidden prompt: paste the seed, choose a passphrase
 
 # 4. Show your receiving address (safe to share):
-xcoin-wallet address
-
-# 5. Turn Wi-Fi back on.
+xcoin-wallet-cli address
 ```
 
-For maximum (air-gap) security, run steps 2–4 on a Mac that never goes back online and
-carry only the address (never the seed) to your online machine.
+### Check balance & send
 
-**Never see the seed at all.** `xcoin-wallet new --offline --no-reveal` creates the same
-encrypted `.mmm` but prints only the file and address: the file is the backup, so copy it
-somewhere safe (`xcoin-wallet backup DEST`). The seed is still there if you ever want it:
-`xcoin-wallet seed` shows it after you type `REVEAL`. Keep the default (seed shown once)
-if you want a paper backup that survives losing both the file and the passphrase.
+No node needed: when no local node is configured, the CLI uses the public
+explorer (`https://superknet.com`) for balances, fees, and broadcast.
+
+```
+xcoin-wallet-cli balance                 # spendable vs immature coins
+xcoin-wallet-cli utxos                   # per-UTXO maturity countdown
+xcoin-wallet-cli send <dest> <amount>    # signs offline, asks you to confirm
+xcoin-wallet-cli send <dest> <amount> --dry-run   # sign + policy-check, broadcast nothing
+```
+
+Mainnet is the default network; add `--testnet` for testnet A (`txa1r…`
+addresses). To run against your own node instead, see "Running your own node"
+below.
 
 ## Commands
 
-Global options: `--file <wallet>`, `--config <nex.conf>`, `--rpc-host/-port/-user/-password`,
-`--json` (machine-readable output for every command).
+Global options (accepted by every command): `--file <wallet>`, `--config <nex.conf>`,
+`--rpc-host / --rpc-port / --rpc-user / --rpc-password`, `--explorer <url>`,
+`--hrp xpa|txa`, `--network mainnet|testnet` (or `--mainnet` / `--testnet`),
+`--passphrase-fd N`, `--json`.
+
+Defaults: the wallet is `~/.xcoin/wallet.mmm` (falling back to the first `*.mmm`
+in `~/.xcoin`, then to a legacy `~/.xcoin/wallet.seed`); the network is
+**mainnet**; and when no local node is configured (no `~/.xcoin/nex.conf`,
+`--config`, or `--rpc-*`), balances, fees, and broadcasts go through the public
+explorer `https://superknet.com` (override with `--explorer` or
+`XCOIN_EXPLORER`).
+
+### Wallet commands
 
 | Command | What it does |
 |---|---|
-| `new [--offline] [--no-clear] [--no-reveal]` | Create a wallet; prints the seed once, then offers a screen+scrollback wipe. `--no-reveal` prints no seed: the `.mmm` file is the backup (`seed` can still show it later). |
-| `address` / `receive [--index N] [--verbose] [--identity] [--carried]` | Show the receiving (two-leaf) address; `--carried` shows the single-leaf form of the same key, `--identity` the key's forum identity (`xid1…`) instead. `--json` includes both address forms. |
-| `identity [--index N] [--verbose]` | Show the forum identity `xid1…` of the key at `--index` (same as `address --identity`). |
-| `addresses [--start N] [--count N] [--identity] [--carried]` | List derived (two-leaf) addresses, one per line; `--carried` adds each key's single-leaf form, `--identity` its `xid1…`. |
-| `signmessage --template T \| --message M [--index N] [--as identity\|address]` | Sign a message with the key at `--index` (FIPS 204 ML-DSA-65) for the MineDifferent sign-in; `{address}` in the template names the signer. |
-| `balance` / `status [--index N]` | Balance split into **spendable** vs **immature** (coinbase < 1,000 confs), over both address forms of the key; `--json` adds a per-form breakdown (`forms.two_leaf`, `forms.carried`). |
-| `utxos [--index N]` | Every UTXO with height, confirmations, maturity status and form (`two_leaf` / `carried`). |
-| `send <dest> <amount> [--index N] [--fee X \| --feerate R] [--max-fee X] [--split] [--yes] [--dry-run]` | Select coins from both forms, estimate fee, sign with ML-DSA, confirm, broadcast; change goes to the two-leaf address. `--split` pays an amount too large for one transaction as several. |
-| `history [--index N] [--from-height H]` | Full send/receive history (scans the chain; includes mempool). |
-| `info` | Chain, sync state, peers, mempool, and relay-fee status. |
-| `seed [--copy [--timeout S]] [--yes]` | Re-display the seed (type `REVEAL`) or copy it to the clipboard. |
-| `card-provision` (`new --card`) `[--one-file]` | Create a **card-bound** wallet on an NTAG 424 DNA card — the seed is never displayed. `--one-file` keeps the card's keys inside the `.mmm` (passphrase required), so no `card-<uid>.auth` file is needed. |
-| `card-backup [--auto-swap]` | Provision a duplicate backup card that unlocks the same wallet. `--auto-swap` sees the swap on the reader (wallet card off, blank card on) instead of waiting for Enter; a card that is not factory-fresh, or the wallet card put back, is refused before anything is written. |
-| `card-status` | Which cards unlock this card wallet (from `~/.xcoin` key files; no tap, no passphrase; a one-file wallet's cards are sealed inside it, so it only says backups are possible). `backup_supported` is `false`, with a `note` saying why, when no backup card can be made on this Mac: no key file for the wallet's cards here (they were set up on another Mac), the card software is not installed (`pyscard`, which the reader needs, or `cryptography`; each is checked by importing it, and the note names only the missing ones), or a dex-era wallet (made with dex-wallet-cli, where its backup cards are made). |
-| `card-test` | Prove a provisioned card authenticates and yields its factor (read-only). |
-| `card-list` | List provisioned cards known to this Mac. |
-| `card-reset --yes` | Factory-reset a card and retire its key file (refused on permanent cards). |
-| `restore` / `import [<seed> \| --paste \| --from-file F]` | Recreate the wallet from a seed (hidden prompt by default); writes `.mmm`. |
-| `encrypt` | Convert a legacy plaintext `wallet.seed` to `.mmm`, or re-key an existing `.mmm`. |
-| `backup <dest>` | Copy the wallet file somewhere safe (0600); `.mmm` backups stay encrypted. |
-| `reset --backup <dest> --yes` | Retire the wallet — **moves** the seed to the backup path, never deletes. |
+| `create` (alias `new`) | Generate a new seed: prints the seed and your first address. **Writes no wallet file** — the seed it prints is the only copy. `--no-reveal` is refused (nothing is written to hide); `--offline` is accepted but deprecated (create never touches the network). |
+| `restore` (alias `import`) | Write the encrypted wallet file from a seed: hidden prompt by default, or `--from-file PATH`, or a positional `SEED` (warns — a seed on the command line can land in shell history and `ps`). Offers a new passphrase (empty = none, confirmed by repeating). Refuses to overwrite an existing wallet; never prints the restored seed. |
+| `address` / `receive` / `show [--index N]` | Show the receiving (two-leaf) address of the key at `--index` (default 0). `--identity` shows the forum identity (`xid1…`) instead, `--carried` the single-leaf form. `--json` includes all three forms. |
+| `addresses [--start N] [--count N] [--identity] [--carried]` | List derived addresses, one per line (default: indices 0–4). |
+| `balance` / `status [--index N]` | Split **spendable** vs **immature** (coinbase younger than 1,000 confirmations), with total, UTXO counts, and scan height. |
+| `utxos [--index N]` | Every UTXO with amount, kind, height, confirmations, and spendable flag. |
+| `send <dest> <amount>` | Select coins, estimate the fee, sign offline, confirm, broadcast. See "Sending" below. |
+| `info` | Chain name and height (`--json` adds mempool size). |
+| `seed` | Verification only: confirms a wallet exists at the default path. The seed is **intentionally never displayed**. |
+| `backup <dest>` | Copy the wallet file somewhere safe (mode 0600); refuses to overwrite; a directory destination gets a timestamped `xcoin-wallet-backup-<epoch>.mmm` name. |
+| `encrypt` | Encrypt a wallet file in place with a passphrase (rewrites it in the encrypted MMM1 format). Refuses card-bound wallets. |
+| `wallets` | List wallet files found in `~/.xcoin` and `~/.dex-wallet`, with their format and card binding. |
+| `reset --backup <path> --yes` | Retire the wallet — copies it to the backup path, then removes the original. Refuses card-bound wallets and existing backup paths. |
+
+### Card-wallet commands
+
+Card commands need a PC/SC reader (e.g. ACR1252). Each works both as a
+top-level `card-<verb>` command and as `card <verb>`:
+
+| Command | What it does |
+|---|---|
+| `card-detect [--timeout S]` | Wait for a reader and card (default 60 s) and report detection. |
+| `card-init [--resettable] [--label L] [--offline]` | Create a **one-file card wallet**: generates a seed and a random card factor, provisions the tapped card, and writes the encrypted MMM5 file. A passphrase is required; the seed is **never displayed**. By default the card is sealed (permanent, non-resettable); `--resettable` keeps the rollback keys so `card-reset` can blank it later. |
+| `card-unlock [--timeout S]` | Tap the card and enter the passphrase to unlock a card wallet; prints the primary address without disclosing the seed. |
+| `card-info` / `card-test` | Read-only: authenticate the card on the reader and show its UID and family. |
+| `card-status` | Whether the current wallet file is card-bound, its format, and whether backups are supported (one-file MMM5 only). |
+| `card-list` | List provisioned cards known to this machine (`~/.xcoin/card-<uid>.auth`). |
+| `card-backup [--resettable] [--label L] [--timeout S]` | Provision a duplicate backup card for a one-file MMM5 card wallet. There is no paper backup for card wallets — do this and store the cards apart. |
+| `card-reset --yes [--timeout S]` | Factory-reset a **resettable** card and retire its key file (moved to `card-<uid>.auth.removed`, never deleted). Sealed cards are refused. |
 
 ### Addresses: two-leaf standard, carried form still yours
 
-The receiving address of key index `i` is the protocol-standard **two-leaf** witness v3
-tree, the same shape the node's own wallet hands out (`pqtr({pq(K),slh(K')})`,
-REGENESIS.md section 4):
+The receiving address of key index `i` is the protocol-standard **two-leaf**
+witness v3 tree over post-quantum keys only:
 
 | Leaf | Version | Script |
 |---|---|---|
-| ML-DSA-65 | `0xc0` | `<SHA-256(ML-DSA pubkey)> OP_CHECKSIG` |
-| SLH-DSA-SHA2-128s (fallback) | `0xc2` | `<SLH-DSA pubkey (32 B)> OP_CHECKSIG` |
+| ML-DSA-65 (FIPS 204) — the only spend path | `0xc0` | `<SHA-256(ML-DSA pubkey)> OP_CHECKSIG` |
+| SLH-DSA-SHA2-128s (FIPS 205, hash-based fallback) | `0xc2` | `<SLH-DSA pubkey (32 B)> OP_CHECKSIG` |
 
-The program is the sorted `XCoinBranch` of the two leaf hashes. Both keys come from
-the same seed position: the ML-DSA-65 key exactly as before, the SLH-DSA key from
-`SHAKE-256(child || "xcoin/hd/slh-dsa-sha2-128s/seed")[48]` (the same derivation as
-dex-wallet-cli, so both tools show the same address for the same seed and index).
-The wallet spends through the ML-DSA leaf; the SLH-DSA leaf is a hash-based fallback
-should ML-DSA ever be weakened.
-
-Earlier builds of this wallet printed the **single-leaf** tree `{ML-DSA-65 leaf}` of the
-same key as the address. That form is now called **carried**: it is still derived, still
-scanned by `balance`/`utxos`/`history`, and still spent by `send` (inputs of both forms
-can mix in one transaction). Nothing needs to be moved; new payments and change simply
-go to the two-leaf address.
+Both keys come from the same seed position, so the same seed and index always
+produce the same address. Earlier builds of this wallet printed the **single-leaf**
+tree of the same key; that form is still derived, still scanned by
+`balance`/`utxos`, and still called **carried** — nothing needs to be moved.
 
 ```bash
-xcoin-wallet address                  # xpa1r…  (two-leaf: ML-DSA + SLH-DSA)
-xcoin-wallet address --carried        # xpa1r…  (single-leaf form of the same key)
-xcoin-wallet --json address           # both, with their scriptPubKeys
+xcoin-wallet-cli address                  # xpa1r…  (two-leaf: ML-DSA + SLH-DSA)
+xcoin-wallet-cli address --carried        # xpa1r…  (single-leaf form of the same key)
+xcoin-wallet-cli --json address           # both, plus the scriptPubKeys
 ```
-
-After upgrading, rebuild the keytool (`./build.sh`): the CLI refuses a keytool that
-predates two-leaf addresses rather than mistake one form for the other.
 
 ### Forum identity (`xid1…`)
 
-Every key also has a **forum identity**: the same 32 bytes the addresses commit to
-(SHA-256 of the ML-DSA-65 public key) written as bech32m under the prefix `xid` with
-no witness-version byte, 62 characters (`xid1` + 52 + 6). It has no chain prefix and no
-version, so no node ever reads it as an address and nothing can be paid to it: it is
-the handle you post and chat under on MineDifferent, not a place to send coins.
+Every key also has a **forum identity**: the same 32 bytes the addresses commit
+to (SHA-256 of the ML-DSA-65 public key) as a bech32m string under the prefix
+`xid`. It is not an address — no node reads it as one and nothing can be paid
+to it; it is the handle you post under on MineDifferent.
 
 ```bash
-xcoin-wallet identity --index 101              # xid1…
-xcoin-wallet addresses --count 3 --identity    # index  xpa1r…  xid1…
+xcoin-wallet-cli address --index 101 --identity   # xid1…
+xcoin-wallet-cli addresses --count 3 --identity   # index  xpa1r…  xid1…
 ```
-
-`signmessage` signs **as the identity** by default: `{address}` in the template and the
-JSON `address` field are the `xid1…` string (NerdMiner posts that field to the forum as
-`address`); `identity` and `witness_address` (the two-leaf payment address) are always
-in the JSON. `--as address` names the witness v3 payment address instead, for a verifier
-that expects one.
 
 ### The `.mmm` wallet file
 
-New wallets are written as **`wallet.mmm`** — a branded binary format only this CLI
-reads: `XCOINMMM1` magic, 16-byte salt + nonce, the seed encrypted with a
-scrypt-derived SHAKE-256 keystream, and an HMAC-SHA256 integrity tag
-(encrypt-then-MAC). Other programs see opaque bytes; any tampering or a wrong
-passphrase is detected before the seed is used.
+Wallet files are branded binary formats only this CLI reads (`XCOINMMM1`
+passphrase-encrypted, `XCOINMMM5` one-file card, plus legacy `XCOINMMM2` and
+plaintext `wallet.seed`). The seed is encrypted with a scrypt-derived key and an
+HMAC integrity tag: any tampering or wrong passphrase is detected before the
+seed is used.
 
-Honesty about guarantees: a file extension can't stop other software from *opening* a
-file — encryption is what does. **With a passphrase**, the `.mmm` file is real
-encryption: useless without the passphrase, even to someone with this CLI.
-**Without one**, it is still opaque and tamper-evident, but anyone holding the file
-plus this open-source tool could decode it.
+Honesty about guarantees: a file extension can't stop other software from
+*opening* a file — encryption is what does. **With a passphrase**, the file is
+real encryption: useless without the passphrase. **Without one**, it is still
+opaque and tamper-evident, but anyone holding the file plus this open-source
+tool could decode it. Card-bound wallets add the physical card as a second
+factor and never display the seed at all.
 
-- No-passphrase wallets unlock silently; passphrase-protected ones prompt (or read
-  hand it over a file descriptor with the top-level `--passphrase-fd N` for
-  automation; the environment variable route is deliberately refused, see below).
-- Legacy plaintext `wallet.seed` files are still read transparently; migrate with
-  `xcoin-wallet encrypt` (the plaintext original is *moved* to a `.plaintext-backup`
-  file for you to verify and dispose of — never silently deleted).
-- The default `--file` prefers `~/.xcoin/wallet.mmm` and falls back to a legacy
-  `~/.xcoin/wallet.seed` if that's all that exists.
+- Passphrases are entered at a hidden prompt (or `--passphrase-fd N` for
+  automation). `XCOIN_WALLET_PASSPHRASE` is **deliberately refused** — the CLI
+  exits immediately if it is set.
+- The default `--file` prefers `~/.xcoin/wallet.mmm`, then the first other
+  `*.mmm`, then a legacy `~/.xcoin/wallet.seed`.
 
 ### Sending
 
-- Coinbase outputs younger than **1,000 confirmations are immature** and are excluded
-  from coin selection automatically; `balance`/`utxos` show exactly how long is left.
-- Fees default to **auto-estimation from real transaction size**: ML-DSA signatures are
-  ~3.3 KB and pubkeys ~2 KB per input, so a 1-in/2-out spend is ~5.4 KB (~1455 vbytes).
-  The rate comes from `estimatesmartfee`, else your `fallbackfee`, else the relay floor.
-  Override with `--feerate` (XID/kvB) or an absolute `--fee`.
-- `--max-fee` (default 0.1 XID) refuses runaway fees.
-- Change below 0.0001 XID (the 10,000-sat consensus output floor) is folded into the fee instead of creating dust.
-- Every transaction is checked with `testmempoolaccept` before broadcast — a spend the
-  network would reject (e.g. immature coinbase) never leaves the wallet. On the node path a
-  refusal there ends like a refused broadcast (`Nothing was sent: …` and the `rejected`
-  event; in a split send it names the refused transaction and none is broadcast); a
-  transaction the node says it already has goes on to the broadcast and counts as sent.
-- `--dry-run` signs, decodes, and policy-checks without broadcasting anything.
-- One transaction carries at most 72 ML-DSA inputs (the node's 400,000 WU standard
-  weight). A payment needing more fails with "split the send"; `--split` instead plans
-  it as several independent transactions (largest coins first, each paying the
-  destination, every output and change at least 10,000 sat), signs them all with one
-  unlock (one card tap), then broadcasts them in turn. If a later broadcast fails after
-  earlier ones went out, the send exits 0 with `"partial": true`, the `txids` that went
-  out, `unsent_txids` and `broadcast_error`. `--max-fee` then guards the total fee.
-  The first of `unsent_txids` is the one whose broadcast failed: a lost connection can
-  hide its success, so look it up before paying the rest again (the others were never
-  tried). A failed first broadcast exits 1 and names that txid the same way.
-- A **refusal** is told apart from a **lost connection**. When the explorer or the node
-  answers that it refuses a transaction (the explorer's `400 {"error": "rejected",
-  "reason": ...}`, `bad_hex`, `too_large`; the node's RPC errors -26, -25, -22), it was
-  not accepted and not relayed: a refused first transaction exits 1 with
-  `error: Nothing was sent: <reason in plain words> (<the network's own reason>)`, for
-  example "these coins are already being spent by an earlier send that has not confirmed
-  yet. Wait for the next block, then send again. (replacement-failed)". The explorer runs
-  the node's `testmempoolaccept` first, so this chain answers `missing-inputs` for coins
-  that were already spent ("these coins were already spent.") and `insufficient fee` or
-  `replacement-failed` for coins already in an unconfirmed send. A refused later
-  one keeps the partial-send report above, adds `"broadcast_rejected": true`, and marks it
-  `NOT SENT: the network refused it`. `txn-already-in-mempool`, `txn-already-known`,
-  "Transaction already in block chain" / "…already in utxo set" (RPC -27) mean the network
-  already has that transaction: it counts as sent under the txid computed before the send.
-  Only a timeout, a dropped connection or an answer that is no verdict (503 from the
-  explorer, a warming-up node) keeps the "Nothing is confirmed sent, … look up <txid>" wording.
+`send <dest> <amount>` (or `--to ADDRESS --amount XID`) selects coins, builds,
+signs, confirms, and broadcasts:
 
-### Offline signing (seed never touches the node)
+- Coinbase outputs younger than **1,000 confirmations are immature** and are
+  excluded from coin selection automatically; `balance`/`utxos` show how long
+  is left.
+- Amounts below the 10,000-satoshi consensus output floor are refused; change
+  below the floor is folded into the fee instead of creating dust.
+- Fees: auto-estimated via `estimatesmartfee` (6 blocks), or `--feerate`
+  (XID/kvB), or an absolute `--fee`. `--max-fee` (default 0.1 XID) refuses
+  runaway fees.
+- Before broadcasting, `send` asks you to **type `SEND`** (blank cancels);
+  `--yes` skips the prompt, and `--json` requires `--yes`.
+- `--dry-run` signs and previews without broadcasting anything.
+- Every signing path is offline in this binary — the seed never leaves the
+  machine and never reaches the node (see "Security notes").
 
-By default, `send` signs **offline** in the native `xcoin-wallet` keytool: the wallet
-builds the unsigned transaction with the node (no secrets), pipes the seed + unsigned
-tx + prevouts to the keytool over stdin (never argv), and the keytool produces real
-ML-DSA-65 witness signatures locally. The seed — and, for card wallets, the card factor
-it came from — never reaches `nexd`. The node only broadcasts and validates the
-finished transaction.
-
-The keytool reimplements the consensus signing paths **offline, without the
-node**: witness v3 (the live chains' post-quantum script tree — tagged sighash
-per `src/script/xcoin_v3.h`, the ML-DSA-65 leaf of either address form, bare
-SIGHASH_DEFAULT signature; the control block is 65 bytes for a two-leaf output and
-33 for a carried single-leaf one) and legacy witness v2 (BIP143-style, kept for
-sweeping private chains). `./xcoin-wallet _v3vectors` replays the node's golden
-test vectors, and the two-leaf and carried programs of a fixed test seed as
-dex-wallet-cli's keytool derives them, so a drifted build fails loudly
-
-For a true air gap: build the unsigned tx online, carry it to an offline machine holding
-the seed/cards, run the keytool there, and carry the signed hex back to broadcast.
+```bash
+xcoin-wallet-cli send xpa1r… 1.0                    # prompts: type SEND
+xcoin-wallet-cli send xpa1r… 1.0 --dry-run          # sign + preview, broadcast nothing
+xcoin-wallet-cli send --to xpa1r… --amount 0.5 --yes --json
+```
 
 ### Testnet examples
 
 ```bash
-alias xw='./xcoin-wallet-cli --config $HOME/.xcoin/nex.conf --rpc-port 19432'   # testnet A RPC port
+alias xw='xcoin-wallet-cli --testnet'
 
-xw info                          # chain height, sync, mempool
-xw balance --index 1             # spendable vs immature
-xw utxos --index 1               # per-UTXO maturity countdown
-xw history --index 1             # coinbase + send/receive history
-xw --json balance --index 1      # automation-friendly output
-
-# Dry run: sign + policy-check, broadcast nothing (sends to the wallet's own index-0 address):
-xw send "$(xw address --index 0)" 1.0 \
-   --index 1 --yes --dry-run
+xw info                          # chain height
+xw balance                       # spendable vs immature
+xw utxos                         # per-UTXO maturity status
+xw send "$(xw address)" 1.0 --dry-run    # sign + preview, broadcast nothing
 ```
+
+Testnet A addresses start with `txa1r…`; mainnet (the default) with `xpa1r…`.
+
+## Running your own node
+
+The wallet is a full-node client (like `bitcoin-cli` needs `bitcoind`). Point
+your miner or your wallet at a node **you** run.
+
+> The full node is public: [github.com/SystemThreat/xCoin](https://github.com/SystemThreat/xCoin)
+> — build `nexd` from it (see its INSTALL.md). Everything else in this README —
+> keys, identity, forum sign-in — works with no node at all.
+
+### Config (`~/.xcoin/nex.conf`)
+
+Keep RPC bound to localhost. Never expose it to the internet without the
+hardening below.
+
+```ini
+# mainnet example
+server=1
+listen=1
+rpcbind=127.0.0.1
+rpcallowip=127.0.0.1
+rpcuser=CHOOSE_A_USER
+rpcpassword=CHOOSE_A_LONG_RANDOM_PASSWORD
+# txindex=1        # only if you want full `history` across the chain
+```
+
+Start the node (`nexd`), let it sync, then the wallet talks to it over
+localhost.
+
+### Is it safe to run your own node? (honest answer)
+
+**Running your own node for your own wallet, on your own machine, is the safest
+setup** — you validate your own transactions, and offline signing means your
+seed never leaves your machine even if the node is remote or compromised. Do
+this.
+
+**What is NOT safe is exposing your node's RPC to the public internet**
+casually. RPC can control the node. If you ever front a node for others (a
+shared/public RPC):
+
+- Bind RPC to `127.0.0.1` only and reach it through a proxy/tunnel — never bind
+  to `0.0.0.0`.
+- Use a long random `rpcpassword` and **`-rpcwhitelist`** to allow only the
+  methods the wallet needs — scantxoutset, createrawtransaction,
+  decoderawtransaction, estimatesmartfee, getblockchaininfo, getblockcount,
+  getblockhash, getblock, getmempoolinfo, getnetworkinfo, getrawmempool,
+  getrawtransaction, sendrawtransaction, testmempoolaccept — nothing that can
+  stop or reconfigure the node.
+- Put rate-limiting / a WAF in front (`scantxoutset` is heavy and will be
+  abused).
+- Understand the privacy trade-off: users of your RPC reveal their addresses to
+  your node. Their *seed* stays safe (offline signing); their *privacy* does
+  not.
+
+**Caveat:** this is pre-release software on a young network. Treat mainnet
+balances as experimental until the network is publicly established (public
+peers + seed nodes).
+
+### Getting real coins into a wallet
+
+A fresh wallet is empty. To hold spendable cash:
+
+1. Point a miner at the wallet's address (`xcoin-wallet-cli address`), or receive a
+   payment to it.
+2. Mined coinbase becomes spendable after **1,000 confirmations** (`balance`
+   shows the countdown).
+3. Then `send` it — offline-signed, and for card wallets, gated by a card tap.
+
+That is the full loop: receive → mature (1,000 confs) → spend = P2P electronic
+cash.
 
 ## Hardware-key wallets (NTAG 424 DNA)
 
 The strictest mode: bind the wallet to a physical **NTAG 424 DNA** RFID card so
 the seed is sealed to the chip and **never displayed — from creation through every
-use**. This needs a PC/SC reader (ACR1252) and `pyscard` + `cryptography`.
+use**. This needs a PC/SC reader (e.g. ACR1252); everything else is built in —
+no extra packages.
 
 ```bash
-# Create a card-bound wallet (tap a FACTORY card when prompted):
-xcoin-wallet new --card --file ~/.xcoin/wallet001.mmm
+# Create a one-file card wallet (tap a blank card when prompted):
+xcoin-wallet-cli card-init --file ~/.xcoin/wallet001.mmm
 
-# From then on, any command that needs the key asks you to tap the card:
-xcoin-wallet balance --index 0        # tap to scan
-xcoin-wallet send <dest> 1.0          # tap to sign
-
-# Or ONE-FILE: the card's keys live inside the .mmm under your passphrase, so
-# file + card + passphrase is the whole wallet (no ~/.xcoin/card-<uid>.auth to back up):
-xcoin-wallet new --card --one-file --file ~/.xcoin/wallet002.mmm
+# From then on, every command that opens the wallet asks for a
+# passphrase AND a card tap:
+xcoin-wallet-cli balance                      # tap to unlock, then scan
+xcoin-wallet-cli send <dest> 1.0              # tap to sign
 
 # Make a duplicate backup card (there is no paper backup — do this):
-xcoin-wallet card-backup --file ~/.xcoin/wallet001.mmm
+xcoin-wallet-cli card-backup --file ~/.xcoin/wallet001.mmm
 
-xcoin-wallet card-test                 # verify a card without touching a wallet
-xcoin-wallet card-list                 # cards provisioned on this Mac
+xcoin-wallet-cli card-test                    # verify a card without touching a wallet
+xcoin-wallet-cli card-unlock                  # tap + passphrase, show the address
+xcoin-wallet-cli card-list                    # cards provisioned on this machine
 ```
 
-**Card and reader faults.** If the reader resets the card (or loses it for a moment) in
-the middle of a *read*, the CLI reconnects and reads again, at most twice: keep the card
-on the reader. A fault in the middle of a *write* (a new card, a backup card, a reset) is
-never retried and is reported as "did not finish … do not rely on that card". Every card
-or reader fault ends in one line, `error: <what happened>; <what was or was not done>`
-(for example "nothing was sent" or "nothing was written"), with exit code 1 and no Python
-traceback. That includes pyscard's low-level `scard.error` and faults from below pyscard
-during a read or a write (an OSError or timeout from the reader's driver, an answer that
-makes no sense). Reader-level faults add "If this keeps happening, unplug the card reader,
-plug it back in, and try again." A key file that cannot be saved during a write (a full
-or read-only disk) is named as that, without the reader hint.
+**How it works — genuine two-factor decryption.** A random 32-byte *card factor*
+is written into the chip's proprietary file, which the chip releases only after
+AES **EV2 authentication** over an encrypted, MAC'd channel (NXP AN12196; the
+AES-CBC/CMAC card protocol is implemented in `xcoin-wallet-core` against NIST
+vectors). The machine keeps the card's per-card AES keys and the encrypted wallet
+file (`XCOINMMM5` one-file format: the card records live inside the `.mmm` under
+your passphrase). The wallet key is `scrypt(card_factor + passphrase)`.
 
-**How it works — genuine two-factor decryption.** A random 32-byte *card factor* is
-written into the chip's proprietary file, which the chip releases only after AES
-**EV2 authentication** over an encrypted, MAC'd channel (NXP AN12196, validated
-against real NTAG 424 DNA hardware). The Mac keeps only the card's
-per-card AES keys (`~/.xcoin/card-<uid>.auth`, mode 600) and the encrypted wallet
-(`XCOINMMM2` format). The wallet key is `scrypt(card_factor [+ optional passphrase])`.
+**Permanent by default (non-resettable).** Provisioning changes the card's keys
+to random values, and by default the card is then **sealed**: the master and
+write keys are discarded everywhere, leaving only the read key needed to unlock.
+A sealed card can never be reset to factory, never have its factor rewritten — so
+nobody can accidentally wipe or reuse it. This is irreversible; pass
+`--resettable` at creation to keep the rollback keys instead (then `card-reset`
+can return the card to blank and retires its key file to
+`card-<uid>.auth.removed`).
 
-**Permanent by default (non-resettable).** Provisioning changes all three card keys
-(master/read/write) to random values. By default the card is then **sealed**: the
-master and write keys are discarded everywhere, leaving only the read key needed to
-unlock. A sealed card can never be reset to factory, never have its factor rewritten,
-and never have its file access relaxed — so nobody can accidentally wipe or reuse it.
-This is irreversible; pass `--resettable` at creation to keep the rollback keys
-instead (then `card-reset` can return the card to blank).
-
-- **Disk alone is useless** — the wallet file has no key material; without the card it
-  cannot be decrypted.
-- **Card alone is useless** — the factor is meaningless without the auth keys on this
-  Mac; add a passphrase (typed at the prompt, or `--passphrase-fd N` when scripted) for a third factor.
-- **The seed is never revealed** — `new --card` does not print it, and `seed`, `encrypt`,
-  and JSON reveal all refuse on a card wallet. It exists only inside `mlock`'d,
-  auto-zeroized secure buffers during signing.
+- **Disk alone is useless** — the wallet file has no key material without the
+  card; without the card it cannot be decrypted.
+- **Card alone is useless** — the factor is meaningless without the passphrase;
+  add one for a third factor.
+- **The seed is never revealed** — `card-init` does not print it, and `seed`,
+  `encrypt`, and `reset` all refuse on a card wallet.
 
 **Honest limits — read these:**
 
-- **No paper backup, and permanent cards can't be recycled.** If you lose every card
-  for a wallet, the coins are gone — and a sealed card can never be reset, so a lost
-  card is also lost hardware. *Always* make at least one `card-backup` and store the
-  cards apart.
-- **A file extension cannot enforce access — encryption does.** `.mmm` is opaque and
-  tamper-evident, but it's the card (and optional passphrase) that make it unopenable
-  by anything else, including this CLI.
-- **The seed no longer reaches the node by default.** Signing now happens **offline in
-  the native keytool** — the unlocked seed goes to the local `xcoin-wallet sign` binary
-  (over a pipe, never argv) and never to `nexd`. The node is used only to build the
-  unsigned tx and to broadcast/validate the finished one. See "Offline signing" below.
-- **Python can't guarantee zero secret copies.** `SecureBuffer` mlocks against swap,
-  zeroizes on release, and core dumps are disabled — best effort, honestly labeled.
+- **No paper backup, and permanent cards can't be recycled.** If you lose every
+  card for a wallet, the coins are gone — and a sealed card can never be reset,
+  so a lost card is also lost hardware. *Always* make at least one
+  `card-backup` and store the cards apart.
+- **A file extension cannot enforce access — encryption does.** `.mmm` is opaque
+  and tamper-evident, but it's the card (and the passphrase) that make it
+  unopenable by anything else, including this CLI.
+- **The seed never reaches the node.** Signing happens in this binary, offline;
+  the node (or explorer) is only asked to scan and to broadcast the finished
+  transaction.
+- **Memory safety is best effort.** Secrets are wrapped in zeroizing buffers,
+  but a general-purpose language can't guarantee zero copies — honestly labeled.
 
-## Seed hygiene: history, scrollback, clipboard
+## Seed hygiene: history, scrollback
 
-Three different places a seed can leak, and what this wallet does about each:
+Two different places a seed can leak, and what this wallet does about each:
 
-**Terminal scrollback** — anything *printed* (e.g. by `new`) stays in your terminal's
-scrollback even after `clear`. After showing a seed, the wallet offers a wipe that
-clears the screen **and scrollback** (ESC[3J — works in Terminal.app and iTerm2; if
-your terminal ignores it, use Cmd+K). The seed remains safe in the wallet file and can
-be re-displayed any time with `xcoin-wallet seed`.
+**Terminal scrollback** — `create` prints the seed to your terminal, and
+anything printed stays in the scrollback even after `clear`. Copy it to paper or
+metal, then clear the screen yourself (Terminal.app / iTerm2: `Cmd+K`; or run
+`clear` and close the scrollback). The seed is safe once the wallet file exists
+via `restore`.
 
-**Shell history** — anything *typed as an argument* (e.g. `restore <seed>`) lands in
-`~/.zsh_history` and is visible in `ps` while running. Avoid it entirely:
+**Shell history** — anything *typed as an argument* lands in `~/.zsh_history`
+and is visible in `ps` while running. Avoid it entirely:
 
-- `restore` with no argument uses a **hidden prompt** (nothing echoed, nothing saved);
-- `restore --paste` reads the clipboard and clears it afterwards;
-- `restore --from-file /Volumes/USB/backup.seed` reads a file — best for air-gap moves.
+- `restore` with no argument uses a **hidden prompt** (nothing echoed, nothing
+  saved) — the default;
+- `restore --from-file /Volumes/USB/backup.seed` reads a file — best for
+  air-gap moves;
+- a positional `restore <seed>` works but prints a warning.
 
-If you must type a secret into the shell: `setopt HIST_IGNORE_SPACE` in `~/.zshrc`,
-then prefix the command with a space and zsh never records it. To purge after the
-fact, delete the line from `~/.zsh_history` and start a new shell.
-
-**Clipboard** — `seed --copy` pipes the seed to the clipboard without printing it and
-**auto-clears after 60 seconds** (`--timeout` to change, `0` to disable; it only clears
-if the clipboard still holds the seed). Caveats: clipboard-manager apps keep history,
-and Handoff/Universal Clipboard can sync your clipboard to other Apple devices — check
-those before using `--copy`.
+If you must type a secret into the shell: `setopt HIST_IGNORE_SPACE` in
+`~/.zshrc`, then prefix the command with a space and zsh never records it. To
+purge after the fact, delete the line from `~/.zsh_history` and start a new
+shell.
 
 ## Mining with your address
 
@@ -379,36 +400,36 @@ the stratum username. Append `.aName` to name your rig on the leaderboard:
 xpa1r<youraddress>.studio-m3pro
 ```
 
-Pool: `pool.macmetalminer.com:3333`. Mined coinbase outputs mature after 100 blocks —
-`balance` shows the countdown.
+Pool: `pool.macmetalminer.com:3333`. Mined coinbase outputs mature after **1,000
+confirmations** — `balance`/`utxos` show the countdown.
 
 ## Environment variables
 
-None are required for interactive use — you'll be prompted for anything secret, and
-nothing persists. They exist only to run the wallet headless/scripted.
+None are required for interactive use — you'll be prompted for anything secret,
+and nothing persists. They exist only to run the wallet headless/scripted.
 
 | Variable | Kind | When / why |
 |---|---|---|
-| `XCOIN_RPC_USER` / `XCOIN_RPC_PASSWORD` | **secret** | Node RPC login, used only if not passed via `--rpc-user/--rpc-password` or found in `nex.conf`. Keeps the RPC password off the command line (where `ps` would show it). This is the *node's* password, not your seed. |
+| `XCOIN_RPC_PASSWORD` | **secret** | Node RPC password, used only if not passed via `--rpc-password` or found in `nex.conf`. Keeps the RPC password off the command line (where `ps` would show it). This is the *node's* password, not your seed. |
+| `XCOIN_EXPLORER` | config | Explorer base URL; same as `--explorer`, and an explicit flag always wins. With neither set and no local node configured, the public explorer is the default backend. |
+| `XCOIN_HRP` | config | Address HRP (`xpa` or `txa`); same as `--hrp`, which also selects the network. |
+| `XCOIN_COLOR` | config | `1` forces color on for pipes and logs; `NO_COLOR` and `TERM=dumb` disable it. |
 | `HOME` | config | Locates `~/.xcoin/`. Standard; set by your shell. |
-| `XCOIN_CARD_TIMEOUT` | config | Seconds to wait for a card tap (default 60, 5..300). The wait watches the reader's PICC interface with `SCardGetStatusChange` and connects once the card is there. |
-| `XCOIN_EVENTS` | config | `1`: machine-readable progress on stderr for a parent program (MMM): `XCOIN-EVENT card-wait <s>` before every card tap (unlock, `new --card`, `card-backup`, `card-test`, `card-reset`) and `card-ok` after it succeeds; `card-retry <attempt>` when the reader reset the card (or lost it) mid-read and the read is tried again (attempt 1 or 2; the card stays on the reader; never during a write); `card-backup --auto-swap` adds `card-swap` (take the wallet card off, place a blank one), `card-removed`, `card-provisioning` (the commit point of the backup, like `broadcast-begin`: a strict write, so a parent already gone means nothing is written; then a 0.5 s pause in which a cancel already on its way still stops the run with the blank card untouched; from the first write until the backup's key file is sealed, SIGTERM and SIGPIPE are ignored so the card is never left half written) and `done`; `new --card` sends `card-provisioning` the same way once the blank card passed its checks (same strict write and pause), and holds SIGTERM and SIGPIPE off from its first write until the card is sealed and the wallet file is written (its passphrase is asked before the card is touched); `signing <i> <n>`; `broadcast-begin <n>` just before the first broadcast (from here the parent must not stop the CLI; a 0.5 s pause follows so a cancel already on its way lands before anything is sent; if the parent quits or dies, the CLI still attempts every broadcast: SIGPIPE is ignored and output to a closed pipe is dropped); `broadcast <i> <n> <txid>` per accepted transaction (also when the network answers it already has it); `rejected <i> <n> <reason>` just before the error when the explorer or node refused the first transaction, or the node path's own check refused transaction `<i>` before anything went out (nothing was sent; `<reason>` is one token such as `missing-inputs`, `replacement-failed`, `insufficient-fee` or `bad-txns-inputs-missingorspent`); `done`. |
-| `NEX` | config | `build.sh` only — path to the Xcoin source tree (to find the PQClean sources). |
-| `PREFIX` | config | `install.sh` only — install prefix for the CLI symlinks (default `~/.local`). |
 
 **Your seed, card factor, and wallet passphrase are NEVER read from an environment
-variable** — anywhere. `XCOIN_WALLET_PASSPHRASE` is **deliberately refused**: if it is
-set, the CLI exits immediately (code 2), because an environment variable is readable
-by every process you run and tends to land in shell history. The only secret that may
-live in env is the node's RPC password — the node's secret, not yours.
+variable** — anywhere. `XCOIN_WALLET_PASSPHRASE` is **deliberately refused**: if it
+is set, the affected command fails immediately, because an environment variable is
+readable by every process you run and tends to land in shell history. The only
+secret that may live in env is the node's RPC password — the node's secret, not
+yours.
 
 **Automation** uses a file descriptor instead: the top-level `--passphrase-fd N`
 option reads the passphrase from fd `N`, so it never appears in the command line,
 the environment, `ps`, or history:
 
 ```bash
-xcoin-wallet --passphrase-fd 3 balance 3</path/to/passphrase-file   # fd, mode 0600
-printf '%s\n' "$pass" | xcoin-wallet --passphrase-fd 0 signmessage …  # or stdin
+xcoin-wallet-cli --passphrase-fd 3 balance 3</path/to/passphrase-file   # fd, mode 0600
+printf '%s\n' "$pass" | xcoin-wallet-cli --passphrase-fd 0 send …      # or stdin
 ```
 
 For normal interactive use, set nothing — just answer the prompts.
@@ -416,34 +437,32 @@ For normal interactive use, set nothing — just answer the prompts.
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests      # the offline suite (RPC + NFC simulated)
-python3 card_seed.py --selftest            # card EV2/FULL crypto against the simulator
-tests/integration_testnet.sh              # read-only + dry-run against a live node
+cargo test --workspace    # unit tests: derivation, transactions, storage formats,
+                          # card crypto (AES-CMAC NIST vectors), fees, amounts
 ```
 
-The card tests need the optional `cryptography` module and are skipped cleanly
-without it.
-
-Card tests run entirely against a software NTAG 424 DNA model — no hardware needed.
-Before trusting a real card, run `card-test` with a factory card on your reader.
-
-The integration script never broadcasts and never modifies the wallet.
+Everything runs offline — no hardware, no node, no network. The card protocol is
+validated against published NXP/NIST vectors; before trusting a real card on your
+reader, run `card-test` with a factory card.
 
 ## Security notes
 
-- **The seed is everything.** Generate it offline, back it up on paper/metal, never
-  share it, never type it into a website or app.
-- The wallet file is encrypted `.mmm` format (see above), created `0600` with
-  `O_EXCL` (never overwrites), and `reset` moves the seed instead of deleting it.
-- The CLI talks only to **your own node** over localhost RPC, and only for chain
-  data and broadcast. Derivation and signing happen in the local keytool; the seed
-  goes to it over a pipe and **never reaches the node** — or anything else.
-- Amounts are handled as exact decimals end-to-end; no floating point ever touches a
-  value that gets signed.
-- Deterministic keys: the same seed always restores the same wallet — verified
-  byte-for-byte against the derivation the node's former `pqderiveaddress` RPC used
-  (SHAKE256 HD path → ML-DSA-65 keygen), and against dex-wallet-cli's keytool for the
-  SLH-DSA-SHA2-128s key and the two-leaf / carried trees (`_v3vectors`).
+- **The seed is everything.** Generate it with `create` (which never touches the
+  network), back it up on paper/metal, never share it, never type it into a
+  website or app.
+- The wallet file is an encrypted `.mmm` format (see above), written atomically
+  at mode `0600` inside `~/.xcoin` (mode `0700`), and `reset` copies the wallet
+  to a backup path before removing the original.
+- The CLI talks only to **your own node** over localhost RPC — or to the public
+  explorer you name — and only for chain data and broadcast. Derivation and
+  signing happen in this binary, from the node's own PQClean sources; the seed
+  **never reaches the node** — or anything else.
+- Amounts are handled as exact decimals end-to-end; no floating point ever
+  touches a value that gets signed.
+- Deterministic keys: the same seed always restores the same wallet — the tests
+  pin the derivation and address vectors byte-for-byte against the node's own
+  derivation (SHAKE256 HD path → ML-DSA-65 keygen, SLH-DSA-SHA2-128s fallback,
+  two-leaf and carried trees).
 
 ## License
 
