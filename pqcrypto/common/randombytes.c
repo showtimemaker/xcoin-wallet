@@ -5,6 +5,10 @@
 //   macOS / FreeBSD / OpenBSD: arc4random_buf   (kernel CSPRNG, cannot fail)
 //   Linux:                     getrandom(2) via syscall, no libc version floor
 //   Windows:                   BCryptGenRandom  (links bcrypt)
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
