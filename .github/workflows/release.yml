@@ -101,13 +101,13 @@ jobs:
 
           for path in files:
               text = path.read_text()
+              if 'version = "0.1.0"' not in text:
+                  raise SystemExit(f"could not set package version in {path}")
               updated = text.replace(
                   'version = "0.1.0"',
                   f'version = "{version}"',
                   1,
               )
-              if updated == text:
-                  raise SystemExit(f"could not set package version in {path}")
               path.write_text(updated)
           PY
 
