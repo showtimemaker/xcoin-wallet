@@ -14,6 +14,11 @@ fn pq_sources(dir: &Path) -> Vec<PathBuf> {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
+    // randombytes.c uses BCryptGenRandom on Windows, which lives in bcrypt.
+    if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
+        println!("cargo:rustc-link-lib=bcrypt");
+    }
+
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest_dir.join("..");
     let pq = root.join("pqcrypto");
@@ -21,7 +26,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", pq.display());
     println!(
         "cargo:rerun-if-changed={}",
-        root.join("randombytes.c").display()
+        manifest_dir.join("randombytes.c").display()
     );
 
     let mut common = cc::Build::new();
@@ -31,8 +36,8 @@ fn main() {
         .flag_if_supported("-std=c11");
     common.file(pq.join("common/cleanse.c"));
     common.file(pq.join("common/fips202.c"));
+    common.file(pq.join("common/randombytes.c"));
     common.file(pq.join("common/sha2.c"));
-    common.file(root.join("randombytes.c"));
     common.compile("xcoin_pqclean_common");
 
     let mut ml_dsa = cc::Build::new();
