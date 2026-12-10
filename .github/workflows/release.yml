@@ -78,7 +78,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Set release package versions
+      - name: Set CLI release package version
         shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -90,25 +90,42 @@ jobs:
           fi
           "$PYTHON" - <<'PY'
           import os
+          import re
           from pathlib import Path
 
           version = os.environ["RELEASE_TAG"][1:]
-          files = [
-              Path("xcoin-wallet-cli/Cargo.toml"),
-              Path("xcoin-wallet-core/Cargo.toml"),
-              Path("xcoin-wallet-ffi/Cargo.toml"),
-          ]
+          path = Path("xcoin-wallet-cli/Cargo.toml")
+          text = path.read_text()
 
-          for path in files:
-              text = path.read_text()
-              if 'version = "0.1.0"' not in text:
-                  raise SystemExit(f"could not set package version in {path}")
-              updated = text.replace(
-                  'version = "0.1.0"',
-                  f'version = "{version}"',
-                  1,
-              )
-              path.write_text(updated)
+          package_match = re.search(
+              r"(?ms)^\[package\]\s*$\n(.*?)(?=^\[[^\n]+\]\s*$|\Z)",
+              text,
+          )
+          if not package_match:
+              raise SystemExit(f"could not find [package] section in {path}")
+
+          package_section = package_match.group(1)
+          name_match = re.search(
+              r'(?m)^\s*name\s*=\s*"([^"]+)"\s*(?:#.*)?$',
+              package_section,
+          )
+          if not name_match or name_match.group(1) != "xcoin-wallet-cli":
+              raise SystemExit(f"unexpected package name in {path}")
+
+          updated_section, count = re.subn(
+              r'(?m)^(\s*version\s*=).*?$',
+              rf'\1 "{version}"',
+              package_section,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit(f"could not find package version in {path}")
+
+          path.write_text(
+              text[: package_match.start(1)]
+              + updated_section
+              + text[package_match.end(1):]
+          )
           PY
 
       - name: Run tests
