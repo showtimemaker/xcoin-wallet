@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use xcoin_wallet_core::{
     AccountIndex, AuthFileStore, CardAuthRecord, CardKeyStore, CardTransport, CoreError,
     ExplorerRpc, FeeRate, Network, NodeRpc, PcscTransport, PrevOut, RpcBackend, Satoshis, Seed,
-    Utxo, Wallet, WalletFormat, address_to_script_pubkey, build_unsigned_transaction,
+    Utxo, Wallet, WalletFormat, address_to_script_pubkey, build_unsigned_transaction, derive_address,
     classify_maturity, decode_mmm4, decode_mmm5_cards, detect_wallet_format, encode_mmm1,
     encode_mmm5, factory_reset_card, family_of, make_card_permanent, mmm5_parts, plan_payment,
     plan_payment_fixed, provision_card, random_card_factor, read_card_factor, read_seed,
@@ -19,6 +19,10 @@ use xcoin_wallet_core::{
 };
 
 const DEFAULT_MAX_FEE: &str = "0.10000000";
+
+/// Backend used when the user names none: the public explorer, so that a bare
+/// `xcoin-wallet-cli balance` works with no node and no configuration.
+const DEFAULT_EXPLORER: &str = "https://superknet.com";
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum NetworkArg {
@@ -29,8 +33,9 @@ enum NetworkArg {
 #[derive(Parser, Debug)]
 #[command(
     name = "xcoin-wallet-cli",
+    version,
     about = "Post-quantum xCoin self-custodial wallet",
-    long_about = "A Rust-only xCoin wallet CLI. Wallet keys and signing stay in the local Core Library.",
+    long_about = "Post-quantum xCoin self-custodial wallet CLI. Wallet keys and signing stay on your machine.",
     disable_help_subcommand = true
 )]
 struct Cli {
@@ -57,7 +62,12 @@ struct Cli {
     )]
     rpc_password: Option<String>,
 
-    #[arg(long, global = true, value_name = "URL", help = "Explorer base URL")]
+    #[arg(
+        long,
+        global = true,
+        value_name = "URL",
+        help = "Explorer base URL (default: https://superknet.com when no local node is configured)"
+    )]
     explorer: Option<String>,
 
     #[arg(
@@ -93,7 +103,10 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    #[command(alias = "new", about = "Create a new wallet")]
+    #[command(
+        alias = "new",
+        about = "Generate a new seed: prints the seed and address"
+    )]
     Create(CreateArgs),
 
     #[command(alias = "import", about = "Restore a wallet from a seed")]
@@ -168,10 +181,10 @@ enum Command {
 
 #[derive(Args, Debug)]
 struct CreateArgs {
-    #[arg(long, help = "Do not print or reveal the seed")]
+    #[arg(long, help = "Deprecated; create no longer writes a wallet file, so it must print the seed")]
     no_reveal: bool,
 
-    #[arg(long, help = "Skip network access")]
+    #[arg(long, help = "Deprecated; create is always offline and accepted for compatibility")]
     offline: bool,
 }
 
@@ -649,10 +662,31 @@ fn open_seed(cli: &Cli, path: &Path, network: Network) -> Result<Seed, String> {
 }
 
 fn build_backend(cli: &Cli, network: Network) -> Result<Backend, String> {
-    let explorer = cli
+    let explorer = match cli
         .explorer
         .clone()
-        .or_else(|| std::env::var("XCOIN_EXPLORER").ok());
+        .or_else(|| std::env::var("XCOIN_EXPLORER").ok())
+    {
+        // An explicit --explorer / XCOIN_EXPLORER always wins.
+        Some(base) => Some(base),
+        // Nothing named: keep the local node only when one is actually configured
+        // (a nex.conf on disk, or --config/--rpc-*); otherwise fall back to the
+        // public explorer, so `xcoin-wallet-cli balance` behaves exactly like
+        // `xcoin-wallet-cli balance --explorer https://superknet.com`.
+        None => {
+            if cli.config.is_some()
+                || cli.rpc_host.is_some()
+                || cli.rpc_port.is_some()
+                || cli.rpc_user.is_some()
+                || std::env::var_os("XCOIN_RPC_PASSWORD").is_some()
+                || config_path(cli).exists()
+            {
+                None
+            } else {
+                Some(DEFAULT_EXPLORER.to_string())
+            }
+        }
+    };
     if let Some(base) = explorer {
         let hrp = cli.hrp.clone().or_else(|| std::env::var("XCOIN_HRP").ok());
         let hrp = hrp.or_else(|| Some(network.human_readable_part().to_string()));
@@ -835,41 +869,154 @@ fn feerate_for(backend: &Backend) -> Result<FeeRate, String> {
     Ok(FeeRate::sat_per_vb(1))
 }
 
+const RESET: &str = "\u{1b}[0m";
+const RED: &str = "\u{1b}[31m";
+const BOLD_RED: &str = "\u{1b}[1;31m";
+const BOLD: &str = "\u{1b}[1m";
+const DIM: &str = "\u{1b}[2m";
+const BOLD_YELLOW: &str = "\u{1b}[1;33m";
+
+/// True when ANSI colour should be emitted: a colour-capable terminal, minus the
+/// usual opt-outs. `NO_COLOR` (any non-empty value) and `TERM=dumb` win over everything;
+/// otherwise `XCOIN_COLOR=1` forces colour on for pipes and logs.
+fn colors_enabled() -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        return false;
+    }
+    if std::env::var("TERM").map(|term| term == "dumb").unwrap_or(false) {
+        return false;
+    }
+    if let Ok(force) = std::env::var("XCOIN_COLOR") {
+        return !force.is_empty() && force != "0";
+    }
+    io::stdout().is_terminal()
+}
+
+/// Paint `text` in `code` when colour is on, otherwise hand back the plain text.
+fn paint(code: &str, text: &str) -> String {
+    if colors_enabled() {
+        format!("{code}{text}{RESET}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// Emphasised text when colour is on.
+fn bold(text: &str) -> String {
+    paint(BOLD, text)
+}
+
+/// Quiet supporting text when colour is on.
+fn dim(text: &str) -> String {
+    paint(DIM, text)
+}
+
 fn run_create(cli: &Cli, args: &CreateArgs) -> Result<(), String> {
-    let path = wallet_path(cli);
-    if path.exists() {
-        return Err(format!(
-            "refusing to overwrite existing wallet {}",
-            path.display()
+    if args.no_reveal {
+        return Err(paint(
+            RED,
+            "create no longer writes a wallet file, so --no-reveal is refused: the seed it prints is the only copy. Drop --no-reveal, or write the file yourself with `xcoin-wallet-cli restore <seed>`.",
         ));
     }
     if std::env::var_os("XCOIN_WALLET_PASSPHRASE").is_some() {
         return Err("XCOIN_WALLET_PASSPHRASE is not accepted; passphrases must be entered interactively or through --passphrase-fd".to_string());
     }
-    let passphrase = new_passphrase(cli)?;
     let network = resolve_network(cli)?;
-    let wallet = Wallet::create(&path, &passphrase, network).map_err(|error| error.to_string())?;
-    let address = wallet
-        .derive_address(&AccountIndex::new(0).map_err(|error| error.to_string())?)
+    let seed = Seed::generate();
+    let seed_hex = seed.to_hex();
+    let address = derive_address(&seed, &AccountIndex::new(0).map_err(|error| error.to_string())?, network)
         .map_err(|error| error.to_string())?;
+    let wallet_file = wallet_path(cli);
 
     let data = json!({
-        "file": path,
         "network": network.human_readable_part(),
-        "passphrase_protected": !passphrase.is_empty(),
-        "seed_disclosed": false,
+        "seed": seed_hex.as_str(),
         "address": address.two_leaf_address,
+        "wallet_file_created": false,
+        "create_wallet_file_with": format!("xcoin-wallet-cli --file {} restore", wallet_file.display()),
     });
     if cli.json {
         print_json(&data)?;
     } else {
-        println!("Created wallet: {}", path.display());
+        let restore_command = format!("xcoin-wallet-cli --file {} restore", wallet_file.display());
         println!(
-            "The seed was NOT displayed. Back up the wallet file and its passphrase securely."
+            "  {} {}",
+            paint(BOLD_RED, "⚠"),
+            paint(
+                BOLD_RED,
+                "BACK UP YOUR SEED — this is the ONLY way to recover your coins:"
+            )
         );
-        println!("Primary address: {}", address.two_leaf_address);
+        println!("  {}", paint(BOLD_RED, seed_hex.as_str()));
+        println!(
+            "  {}",
+            dim("This command wrote NO wallet file — the seed above is the only copy.")
+        );
+        println!(
+            "  {}",
+            dim("Lose this seed and your coins are lost forever - nobody can recover or reset it.")
+        );
+        println!(
+            "  {}",
+            dim(
+                "Write the 64-hex seed on paper/metal and store it offline. Do not screenshot or upload it."
+            )
+        );
+        println!();
+        println!(
+            "  {} (index 0, witness v3, {}):",
+            bold("Your Xcoin receiving address"),
+            network.human_readable_part()
+        );
+        println!("  {}", paint(BOLD_YELLOW, address.two_leaf_address.as_str()));
+        println!();
+        println!(
+            "  {}  {}",
+            dim("scriptPubKey"),
+            dim(&hex::encode(&address.two_leaf_script_pubkey))
+        );
+        println!(
+            "  {} {{ML-DSA-65 leaf 0xc0, SLH-DSA-SHA2-128s fallback leaf 0xc2}}",
+            dim("tree         ")
+        );
+        println!();
+        println!(
+            "  {}",
+            dim("Single-leaf (carried) form of the same key, still recognized and spendable:")
+        );
+        println!("  {}", dim(address.carried_address.as_str()));
+        println!();
+        println!(
+            "  No wallet file was created. To create {} from this seed, run:",
+            bold(&wallet_file.display().to_string())
+        );
+        println!(
+            "  1) xcoin-wallet-cli restore            {}",
+            dim("# paste the seed at the hidden prompt, then choose a passphrase")
+        );
+        println!("     {}", bold(&restore_command));
+        println!(
+            "  2) xcoin-wallet-cli restore --prompt    {}",
+            dim("# same, explicit prompt")
+        );
+        println!(
+            "  3) {}",
+            bold(&format!(
+                "xcoin-wallet-cli --file {} restore --from-file SEEDFILE",
+                wallet_file.display()
+            ))
+        );
+        println!(
+            "     {}",
+            dim("(only on an offline machine: printf '%s' '<seed>' > seed.txt && chmod 600 seed.txt)")
+        );
+        println!(
+            "  {}",
+            dim(
+                "Each of those writes the encrypted .mmm wallet file; nothing else works until you do."
+            )
+        );
     }
-    let _ = args;
     Ok(())
 }
 
