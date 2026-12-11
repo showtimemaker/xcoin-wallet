@@ -211,4 +211,49 @@ mod tests {
             "xpa1rtunzsrk42eld6whlleze353uq8g9eg4st88zl9n3p86ks7geq54sykmt2m"
         );
     }
+
+    #[test]
+    fn write_wallet_atomic_replaces_existing_file() {
+        // Regression: `encrypt` re-writes an existing wallet file in place;
+        // the old hard_link/create_new dance failed with EEXIST.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rekey.mmm");
+        let seed = Seed::from_bytes(&[0xcd; 32]).unwrap();
+        Wallet::restore(&path, Seed::from_bytes(&[0xcd; 32]).unwrap(), "first", Network::Mainnet).unwrap();
+
+        let blob = encode_mmm1(&seed, "second").unwrap();
+        write_wallet_atomic(&path, &blob).unwrap();
+
+        assert!(Wallet::open(&path, "first", Network::Mainnet).is_err());
+        let reopened = Wallet::open(&path, "second", Network::Mainnet).unwrap();
+        assert_eq!(reopened.seed_hex().as_str(), seed.to_hex().as_str());
+    }
+
+    #[test]
+    fn write_wallet_atomic_accepts_relative_path_without_directory() {
+        // Regression: `Path::new("x.mmm").parent()` is Some(""), and
+        // create_dir_all("") failed with ENOENT for bare relative paths.
+        let directory = tempfile::tempdir().unwrap();
+        let original = std::env::current_dir().unwrap();
+        std::env::set_current_dir(directory.path()).unwrap();
+
+        let result = (|| -> Result<(), CoreError> {
+            let path = Path::new("relative-wallet.mmm");
+            let seed = Seed::from_bytes(&[0xef; 32]).unwrap();
+            let wallet = Wallet::restore(path, Seed::from_bytes(&[0xef; 32]).unwrap(), "", Network::Mainnet)?;
+            assert!(wallet
+                .derive_address(&AccountIndex::new(0).unwrap())
+                .unwrap()
+                .two_leaf_address
+                .starts_with("xpa1r"));
+            // And a second write to the same relative path (in-place re-key).
+            let blob = encode_mmm1(&seed, "p").unwrap();
+            write_wallet_atomic(path, &blob)?;
+            Wallet::open(path, "p", Network::Mainnet)?;
+            Ok(())
+        })();
+
+        std::env::set_current_dir(original).unwrap();
+        result.unwrap();
+    }
 }

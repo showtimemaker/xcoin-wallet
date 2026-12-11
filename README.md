@@ -99,7 +99,8 @@ below.
 Global options (accepted by every command): `--file <wallet>`, `--config <nex.conf>`,
 `--rpc-host / --rpc-port / --rpc-user / --rpc-password`, `--explorer <url>`,
 `--hrp xpa|txa`, `--network mainnet|testnet` (or `--mainnet` / `--testnet`),
-`--passphrase-fd N`, `--json`.
+`--passphrase-fd N` (current passphrase), `--new-passphrase-fd N` (new passphrase for
+`encrypt`), `--json`.
 
 Defaults: the wallet is `~/.xcoin/wallet.mmm` (falling back to the first `*.mmm`
 in `~/.xcoin`, then to a legacy `~/.xcoin/wallet.seed`); the network is
@@ -116,14 +117,14 @@ explorer `https://superknet.com` (override with `--explorer` or
 | `restore` (alias `import`) | Write the encrypted wallet file from a seed: hidden prompt by default, or `--from-file PATH`, or a positional `SEED` (warns — a seed on the command line can land in shell history and `ps`). Offers a new passphrase (empty = none, confirmed by repeating). Refuses to overwrite an existing wallet; never prints the restored seed. |
 | `address` / `receive` / `show [--index N]` | Show the receiving (two-leaf) address of the key at `--index` (default 0). `--identity` shows the forum identity (`xid1…`) instead, `--carried` the single-leaf form. `--json` includes all three forms. |
 | `addresses [--start N] [--count N] [--identity] [--carried]` | List derived addresses, one per line (default: indices 0–4). |
-| `balance` / `status [--index N]` | Split **spendable** vs **immature** (coinbase younger than 1,000 confirmations), with total, UTXO counts, and scan height. |
+| `balance` / `status [--index N]` | Split **spendable** vs **immature** (coinbase younger than 1,000 confirmations), with total, UTXO counts, and scan height. Explorer backends also show **`Pending in`/`Pending out`** — mempool payments not yet confirmed, and confirmed coins a pending transaction is spending. |
 | `utxos [--index N]` | Every UTXO with amount, kind, height, confirmations, and spendable flag. |
 | `send <dest> <amount>` | Select coins, estimate the fee, sign offline, confirm, broadcast. See "Sending" below. |
 | `info` | Chain name and height (`--json` adds mempool size). |
 | `seed` | Verification only: confirms a wallet exists at the default path. The seed is **intentionally never displayed**. |
 | `backup <dest>` | Copy the wallet file somewhere safe (mode 0600); refuses to overwrite; a directory destination gets a timestamped `xcoin-wallet-backup-<epoch>.mmm` name. |
 | `encrypt` | Encrypt a wallet file in place with a passphrase (rewrites it in the encrypted MMM1 format). Refuses card-bound wallets. |
-| `wallets` | List wallet files found in `~/.xcoin` and `~/.dex-wallet`, with their format and card binding. |
+| `wallets` | List wallet files found in `~/.xcoin` and `~/.dex-wallet`, with their format and card binding; the wallet this invocation uses (`--file` or the default search) is included and marked `<- active wallet`. |
 | `reset --backup <path> --yes` | Retire the wallet — copies it to the backup path, then removes the original. Refuses card-bound wallets and existing backup paths. |
 
 ### Card-wallet commands
@@ -210,7 +211,12 @@ signs, confirms, and broadcasts:
   (XID/kvB), or an absolute `--fee`. `--max-fee` (default 0.1 XID) refuses
   runaway fees.
 - Before broadcasting, `send` asks you to **type `SEND`** (blank cancels);
-  `--yes` skips the prompt, and `--json` requires `--yes`.
+  `--yes` skips the prompt, and `--json` requires `--yes` or `--confirm`.
+  `--confirm <destination>` is a checked programmatic confirmation: the value
+  must equal the destination address exactly, so a script can't blindly sign
+  the wrong recipient. A non-interactive run (script, pipe) with no confirmation
+  at all is **refused** — it never broadcasts unconfirmed; `--dry-run` previews
+  are unaffected.
 - `--dry-run` signs and previews without broadcasting anything.
 - Every signing path is offline in this binary — the seed never leaves the
   machine and never reaches the node (see "Security notes").
@@ -219,6 +225,7 @@ signs, confirms, and broadcasts:
 xcoin-wallet-cli send xpa1r… 1.0                    # prompts: type SEND
 xcoin-wallet-cli send xpa1r… 1.0 --dry-run          # sign + preview, broadcast nothing
 xcoin-wallet-cli send --to xpa1r… --amount 0.5 --yes --json
+xcoin-wallet-cli send --to xpa1r… --amount 0.5 --confirm xpa1r… --json   # checked confirmation
 ```
 
 ### Testnet examples

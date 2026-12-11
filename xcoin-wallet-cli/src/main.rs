@@ -98,6 +98,13 @@ struct Cli {
     )]
     passphrase_fd: Option<i32>,
 
+    #[arg(
+        long,
+        global = true,
+        help = "Read the NEW wallet passphrase from a file descriptor (encrypt)"
+    )]
+    new_passphrase_fd: Option<i32>,
+
     #[arg(long, global = true, help = "Machine-readable JSON output")]
     json: bool,
 
@@ -206,7 +213,12 @@ struct RestoreArgs {
 
 #[derive(Args, Debug)]
 struct AddressArgs {
-    #[arg(long, default_value = "0", value_name = "INDEX")]
+    #[arg(
+        long,
+        default_value = "0",
+        value_name = "INDEX",
+        allow_hyphen_values = true
+    )]
     index: String,
 
     #[arg(long, help = "Show the forum identity instead")]
@@ -233,7 +245,12 @@ struct AddressesArgs {
 
 #[derive(Args, Debug)]
 struct BalanceArgs {
-    #[arg(long, default_value = "0", value_name = "INDEX")]
+    #[arg(
+        long,
+        default_value = "0",
+        value_name = "INDEX",
+        allow_hyphen_values = true
+    )]
     index: String,
 }
 
@@ -263,11 +280,23 @@ struct SendArgs {
     #[arg(long, help = "Split a large payment across transactions")]
     split: bool,
 
-    #[arg(long, default_value = "0", value_name = "INDEX")]
+    #[arg(
+        long,
+        default_value = "0",
+        value_name = "INDEX",
+        allow_hyphen_values = true
+    )]
     index: String,
 
     #[arg(long, help = "Do not prompt")]
     yes: bool,
+
+    #[arg(
+        long,
+        value_name = "ADDRESS",
+        help = "Programmatic confirmation: must equal the destination address"
+    )]
+    confirm: Option<String>,
 
     #[arg(long, help = "Sign and preview without broadcasting")]
     dry_run: bool,
@@ -347,12 +376,6 @@ struct CardBackupArgs {
     #[arg(long, help = "Card label")]
     label: Option<String>,
 
-    #[arg(long, default_value = "60", value_name = "SECONDS")]
-    timeout: u64,
-}
-
-#[derive(Args, Debug)]
-struct CardInfoAliasArgs {
     #[arg(long, default_value = "60", value_name = "SECONDS")]
     timeout: u64,
 }
@@ -486,6 +509,35 @@ fn new_passphrase(cli: &Cli) -> Result<String, String> {
     }
     if !io::stdin().is_terminal() {
         return Ok(String::new());
+    }
+    let first = rpassword::prompt_password("New wallet passphrase (enter for no passphrase): ")
+        .map_err(|error| format!("cannot read passphrase: {error}"))?;
+    if first.is_empty() {
+        return Ok(first);
+    }
+    let second = rpassword::prompt_password("Repeat wallet passphrase: ")
+        .map_err(|error| format!("cannot read passphrase: {error}"))?;
+    if first != second {
+        return Err("passphrases do not match".to_string());
+    }
+    Ok(first)
+}
+
+/// The NEW passphrase for `encrypt`. Unlike `new_passphrase`, a silent empty
+/// passphrase is never chosen by default here: encrypting is a deliberate act,
+/// so a non-interactive run must name a source (--new-passphrase-fd) or run on
+/// a terminal. `--passphrase-fd` alone cannot serve both roles (the current
+/// passphrase and the new one may differ), so a dedicated fd is required.
+fn new_encrypt_passphrase(cli: &Cli) -> Result<String, String> {
+    if let Some(fd) = cli.new_passphrase_fd {
+        return read_passphrase_fd(fd);
+    }
+    if !io::stdin().is_terminal() {
+        return Err(
+            "encrypt needs the new wallet passphrase explicitly: pass --new-passphrase-fd N \
+             (a file descriptor holding it) or run on an interactive terminal"
+                .to_string(),
+        );
     }
     let first = rpassword::prompt_password("New wallet passphrase (enter for no passphrase): ")
         .map_err(|error| format!("cannot read passphrase: {error}"))?;
@@ -741,17 +793,35 @@ fn parse_utxo_amount(value: &Value) -> Result<Satoshis, String> {
     Err("UTXO amount is not a valid XID value".to_string())
 }
 
+/// A UTXO seen in the mempool: either a payment to us that has not confirmed
+/// yet, or one of our confirmed UTXOs that a pending transaction is spending.
+struct PendingUtxo {
+    txid: String,
+    vout: u32,
+    amount: Satoshis,
+    spent: bool,
+}
+
+/// Everything a scan learned: confirmed UTXOs, scan height, and (explorer only)
+/// the mempool view.
+struct ScanOutcome {
+    utxos: Vec<Utxo>,
+    height: u32,
+    pending: Vec<PendingUtxo>,
+}
+
 fn scan_wallet(
     cli: &Cli,
     wallet: &Wallet,
     index: &AccountIndex,
     backend: &Backend,
-) -> Result<(Vec<Utxo>, u32), String> {
+) -> Result<ScanOutcome, String> {
     let derived = wallet
         .derive_address(index)
         .map_err(|error| error.to_string())?;
     let mut utxos = Vec::new();
     let mut height = 0u32;
+    let mut pending = Vec::new();
 
     match backend {
         Backend::Node(rpc) => {
@@ -855,11 +925,35 @@ fn scan_wallet(
                         kind: Some(kind.to_string()),
                     });
                 }
+                // Mempool view: payments to us that have not confirmed yet, and
+                // confirmed UTXOs that a pending transaction is already spending.
+                for (key, spent) in [("pending_received", false), ("pending_spent", true)] {
+                    if let Some(rows) = result.get(key).and_then(Value::as_array) {
+                        for row in rows {
+                            pending.push(PendingUtxo {
+                                txid: row
+                                    .get("txid")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                vout: row.get("vout").and_then(Value::as_u64).unwrap_or(0) as u32,
+                                amount: Satoshis(
+                                    row.get("amount_sats").and_then(Value::as_u64).unwrap_or(0),
+                                ),
+                                spent,
+                            });
+                        }
+                    }
+                }
             }
         }
     }
     let _ = cli;
-    Ok((utxos, height))
+    Ok(ScanOutcome {
+        utxos,
+        height,
+        pending,
+    })
 }
 
 fn feerate_for(backend: &Backend) -> Result<FeeRate, String> {
@@ -1133,12 +1227,14 @@ fn run_addresses(cli: &Cli, args: &AddressesArgs) -> Result<(), String> {
         print_json(&json!(rows))?;
     } else {
         for row in rows {
-            print!("{:5}  {}", row["index"], row["address"]);
+            let index = row["index"].as_u64().unwrap_or(0);
+            let address = row["address"].as_str().unwrap_or("");
+            print!("{index:5}  {address}");
             if args.carried {
-                print!("  {}", row["carried_address"]);
+                print!("  {}", row["carried_address"].as_str().unwrap_or(""));
             }
             if args.identity {
-                print!("  {}", row["identity"]);
+                print!("  {}", row["identity"].as_str().unwrap_or(""));
             }
             println!();
         }
@@ -1152,15 +1248,30 @@ fn run_balance(cli: &Cli, args: &BalanceArgs) -> Result<(), String> {
     let wallet = open_wallet(cli, &path, network)?;
     let index = parse_index(&args.index)?;
     let backend = build_backend(cli, network)?;
-    let (utxos, height) = scan_wallet(cli, &wallet, &index, &backend)?;
+    let scan = scan_wallet(cli, &wallet, &index, &backend)?;
+    let (utxos, height) = (scan.utxos, scan.height);
     let (mature, immature) = classify_maturity(&utxos, height);
     let spendable: u64 = mature.iter().map(|utxo| utxo.amount.0).sum();
     let immature_total: u64 = immature.iter().map(|utxo| utxo.amount.0).sum();
+    let pending_in: u64 = scan
+        .pending
+        .iter()
+        .filter(|pending| !pending.spent)
+        .map(|pending| pending.amount.0)
+        .sum();
+    let pending_out: u64 = scan
+        .pending
+        .iter()
+        .filter(|pending| pending.spent)
+        .map(|pending| pending.amount.0)
+        .sum();
     let data = json!({
         "index": index.as_decimal(),
         "address": wallet.derive_address(&index).map_err(|error| error.to_string())?.two_leaf_address,
         "spendable": Satoshis(spendable).to_xid_string(),
         "immature": Satoshis(immature_total).to_xid_string(),
+        "pending_in": Satoshis(pending_in).to_xid_string(),
+        "pending_out": Satoshis(pending_out).to_xid_string(),
         "total": Satoshis(spendable + immature_total).to_xid_string(),
         "utxos": utxos.len(),
         "immature_utxos": immature.len(),
@@ -1174,6 +1285,18 @@ fn run_balance(cli: &Cli, args: &BalanceArgs) -> Result<(), String> {
             "Immature:      {}",
             Satoshis(immature_total).to_xid_string()
         );
+        if pending_in > 0 {
+            println!(
+                "Pending in:    {}  (mempool, unconfirmed)",
+                Satoshis(pending_in).to_xid_string()
+            );
+        }
+        if pending_out > 0 {
+            println!(
+                "Pending out:   {}  (being spent by a pending transaction)",
+                Satoshis(pending_out).to_xid_string()
+            );
+        }
         println!(
             "Total:         {}",
             Satoshis(spendable + immature_total).to_xid_string()
@@ -1190,7 +1313,8 @@ fn run_utxos(cli: &Cli, args: &BalanceArgs) -> Result<(), String> {
     let wallet = open_wallet(cli, &path, network)?;
     let index = parse_index(&args.index)?;
     let backend = build_backend(cli, network)?;
-    let (utxos, height) = scan_wallet(cli, &wallet, &index, &backend)?;
+    let scan = scan_wallet(cli, &wallet, &index, &backend)?;
+    let (utxos, height) = (scan.utxos, scan.height);
     let (mature, immature) = classify_maturity(&utxos, height);
     let rows: Vec<Value> = mature
         .iter()
@@ -1204,9 +1328,23 @@ fn run_utxos(cli: &Cli, args: &BalanceArgs) -> Result<(), String> {
                 "height": utxo.height,
                 "confirmations": utxo.confirmations,
                 "coinbase": utxo.coinbase,
+                "status": "confirmed",
                 "spendable": !immature.iter().any(|other| other.txid == utxo.txid && other.vout == utxo.vout),
             })
         })
+        .chain(scan.pending.iter().map(|pending| {
+            json!({
+                "txid": pending.txid,
+                "vout": pending.vout,
+                "amount": pending.amount.to_xid_string(),
+                "kind": null,
+                "height": null,
+                "confirmations": 0,
+                "coinbase": false,
+                "status": if pending.spent { "pending_spent" } else { "pending_received" },
+                "spendable": false,
+            })
+        }))
         .collect();
     if cli.json {
         print_json(&json!(rows))?;
@@ -1214,10 +1352,17 @@ fn run_utxos(cli: &Cli, args: &BalanceArgs) -> Result<(), String> {
         println!("No unspent outputs.");
     } else {
         for row in rows {
-            println!(
-                "{}:{}  {}  kind={}  spendable={}",
-                row["txid"], row["vout"], row["amount"], row["kind"], row["spendable"]
-            );
+            let txid = row["txid"].as_str().unwrap_or("");
+            let vout = row["vout"].as_u64().unwrap_or(0);
+            let amount = row["amount"].as_str().unwrap_or("");
+            let status = row["status"].as_str().unwrap_or("confirmed");
+            if status == "confirmed" {
+                let kind = row["kind"].as_str().unwrap_or("?");
+                let spendable = row["spendable"].as_bool().unwrap_or(false);
+                println!("{txid}:{vout}  {amount}  kind={kind}  spendable={spendable}");
+            } else {
+                println!("{txid}:{vout}  {amount}  status={status}  (mempool, unconfirmed)");
+            }
         }
     }
     Ok(())
@@ -1250,13 +1395,52 @@ fn run_send(cli: &Cli, args: &SendArgs) -> Result<(), String> {
         return Err("amount is below the 10,000-satoshi consensus output floor".to_string());
     }
 
+    // Validate the programmatic confirmation before any network work: a typo'd
+    // --confirm is a user error, and a non-interactive run without confirmation
+    // must never reach the broadcast stage — both are caught here, before a
+    // slow explorer scan.
+    if let Some(expected) = &args.confirm
+        && expected != &destination
+    {
+        return Err(
+            "--confirm must equal the destination address exactly; it guards against \
+             blind --yes mistakes"
+                .to_string(),
+        );
+    }
+    let programmatic = args.yes || args.confirm.is_some();
+    if !programmatic && cli.json {
+        return Err("--json send requires --yes or --confirm <destination>".to_string());
+    }
+    if !programmatic && !args.dry_run && !io::stdin().is_terminal() {
+        // No terminal means no way to confirm: treat "cannot confirm" as
+        // "not confirmed" instead of silently broadcasting.
+        return Err(
+            "refusing to broadcast without confirmation: stdin is not a terminal; \
+             re-run with --yes to confirm programmatically, --confirm <destination> \
+             for a checked confirmation, or --dry-run to preview"
+                .to_string(),
+        );
+    }
+
     let index = parse_index(&args.index)?;
     let backend = build_backend(cli, network)?;
-    let (utxos, height) = scan_wallet(cli, &wallet, &index, &backend)?;
+    let scan = scan_wallet(cli, &wallet, &index, &backend)?;
+    let (utxos, height) = (scan.utxos, scan.height);
     let (mature, immature) = classify_maturity(&utxos, height);
 
     let (plan, fee_desc) = if let Some(fixed) = &args.fee {
         let fee = xid_to_satoshis(fixed).map_err(|error| error.to_string())?;
+        // Check the fee cap before coin selection so an over-budget fixed fee
+        // reports the real reason instead of "insufficient funds".
+        let max_fee_early = xid_to_satoshis(&args.max_fee).map_err(|error| error.to_string())?;
+        if fee.0 > max_fee_early.0 {
+            return Err(format!(
+                "fee {} exceeds --max-fee {}",
+                Satoshis(fee.0).to_xid_string(),
+                max_fee_early.to_xid_string()
+            ));
+        }
         (
             plan_payment_fixed(&mature, amount, fee).map_err(|error| error.to_string())?,
             "fixed via --fee",
@@ -1286,15 +1470,14 @@ fn run_send(cli: &Cli, args: &SendArgs) -> Result<(), String> {
     let derived = wallet
         .derive_address(&index)
         .map_err(|error| error.to_string())?;
-    if !args.yes && !cli.json && io::stdin().is_terminal() {
-        let answer =
-            rpassword::prompt_password("Type SEND to sign and broadcast (leave blank to cancel): ")
-                .map_err(|error| format!("cannot read confirmation: {error}"))?;
+    if !programmatic && io::stdin().is_terminal() {
+        let answer = rpassword::prompt_password(
+            "Type SEND to sign and broadcast (leave blank to cancel): ",
+        )
+        .map_err(|error| format!("cannot read confirmation: {error}"))?;
         if answer != "SEND" {
             return Err("cancelled".to_string());
         }
-    } else if !args.yes && cli.json {
-        return Err("--json send requires --yes".to_string());
     }
 
     let destination_script =
@@ -1366,6 +1549,8 @@ fn run_send(cli: &Cli, args: &SendArgs) -> Result<(), String> {
         "txids": txids,
         "broadcast": !args.dry_run,
         "dry_run": args.dry_run,
+        "confirmed": programmatic,
+        "transactions": plan.len(),
     });
     if cli.json {
         print_json(&data)?;
@@ -1381,6 +1566,23 @@ fn run_send(cli: &Cli, args: &SendArgs) -> Result<(), String> {
             println!("  NOT broadcast (dry run)");
         } else {
             println!("  Broadcast successful");
+            println!(
+                "  {}",
+                dim("The transaction is in the mempool; balances update once it confirms.")
+            );
+        }
+        if args.split {
+            if plan.len() > 1 {
+                println!(
+                    "  {}",
+                    dim(&format!("--split: payment divided across {} transactions", plan.len()))
+                );
+            } else {
+                println!(
+                    "  {}",
+                    dim("--split: the payment fits in a single transaction")
+                );
+            }
         }
         for txid in txids {
             println!("  TxID: {}", txid);
@@ -1723,7 +1925,7 @@ fn run_encrypt(cli: &Cli) -> Result<(), String> {
         return Err("card-bound wallets cannot be converted to passphrase wallets".to_string());
     }
     let seed = open_seed(cli, &path, network)?;
-    let passphrase = new_passphrase(cli)?;
+    let passphrase = new_encrypt_passphrase(cli)?;
     let blob = encode_mmm1(&seed, &passphrase).map_err(|error| error.to_string())?;
     write_wallet_atomic(&path, &blob).map_err(|error| error.to_string())?;
     let data = json!({"file": path, "encrypted": true});
@@ -1738,7 +1940,7 @@ fn run_encrypt(cli: &Cli) -> Result<(), String> {
 fn run_wallets(cli: &Cli) -> Result<(), String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+        .unwrap_or_else(|| Path::new(".").to_path_buf());
     let mut rows = Vec::new();
     for dir in [home.join(".xcoin"), home.join(".dex-wallet")] {
         if let Ok(entries) = fs::read_dir(&dir) {
@@ -1756,16 +1958,37 @@ fn run_wallets(cli: &Cli) -> Result<(), String> {
             }
         }
     }
+    // The wallet this invocation actually uses (--file or the default search)
+    // belongs in the list even when it lives outside ~/.xcoin.
+    let active = wallet_path(cli);
+    if active.exists() {
+        let listed = rows
+            .iter()
+            .any(|row| Path::new(row["file"].as_str().unwrap_or("")) == active);
+        if !listed {
+            let format = detect_wallet_format(&active).unwrap_or(WalletFormat::Unknown);
+            rows.push(json!({
+                "file": active,
+                "format": format!("{format:?}"),
+                "card": format.is_card_bound(),
+            }));
+        }
+    }
+    for row in rows.iter_mut() {
+        let row_path = Path::new(row["file"].as_str().unwrap_or(""));
+        row["active"] = json!(row_path == active);
+    }
     if cli.json {
         print_json(&json!(rows))?;
     } else if rows.is_empty() {
         println!("No wallets found.");
     } else {
         for row in rows {
+            let marker = if row["active"] == true { "  <- active wallet" } else { "" };
             println!(
-                "{}  ({:?}{})",
+                "{}  ({}){}{marker}",
                 row["file"].as_str().unwrap_or(""),
-                row["format"],
+                row["format"].as_str().unwrap_or("Unknown"),
                 if row["card"] == true { ", card" } else { "" }
             );
         }
@@ -1810,7 +2033,14 @@ fn run_info(cli: &Cli) -> Result<(), String> {
         print_json(&data)?;
     } else {
         println!("Chain: {}", data["chain"].as_str().unwrap_or("unknown"));
-        println!("Height: {}", data["blocks"].as_u64().unwrap_or(0));
+        match data["blocks"].as_u64() {
+            Some(blocks) => println!("Height: {blocks}"),
+            None => println!("Height: n/a"),
+        }
+        match data["mempool_txs"].as_u64() {
+            Some(size) => println!("Mempool: {size} txs"),
+            None => println!("Mempool: n/a"),
+        }
     }
     Ok(())
 }

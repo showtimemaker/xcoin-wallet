@@ -239,7 +239,16 @@ impl ExplorerRpc {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        Ok(json!({"height": height, "unspents": utxos}))
+        // Pass the mempool view through so `balance`/`utxos` can show unconfirmed
+        // payments in and confirmed coins already being spent.
+        let pending_received = out.get("pending_received").cloned().unwrap_or(Value::Array(vec![]));
+        let pending_spent = out.get("pending_spent").cloned().unwrap_or(Value::Array(vec![]));
+        Ok(json!({
+            "height": height,
+            "unspents": utxos,
+            "pending_received": pending_received,
+            "pending_spent": pending_spent,
+        }))
     }
 
     fn get_json(&self, path: &str, timeout: Duration) -> Result<Value, CoreError> {
@@ -271,8 +280,12 @@ impl RpcBackend for ExplorerRpc {
     fn call(&self, method: &str, params: &[Value], timeout: Duration) -> Result<Value, CoreError> {
         match method {
             "getblockchaininfo" => {
+                let stats = self.get_json("/api/stats", timeout)?;
                 let hrp = self.hrp.as_deref().unwrap_or("txa");
-                Ok(json!({"chain": format!("via explorer ({hrp})")}))
+                Ok(json!({
+                    "chain": hrp,
+                    "blocks": stats.get("height").cloned().unwrap_or(Value::Null),
+                }))
             }
             "validateaddress" => {
                 let address = params.first().and_then(Value::as_str).unwrap_or_default();
@@ -290,7 +303,12 @@ impl RpcBackend for ExplorerRpc {
                     Err(_) => Ok(json!({"isvalid": false})),
                 }
             }
-            "getmempoolinfo" => Ok(json!({"minrelaytxfee": "0.00001000"})),
+            "getmempoolinfo" => {
+                let stats = self.get_json("/api/stats", timeout)?;
+                Ok(json!({
+                    "size": stats.get("mempool").cloned().unwrap_or(Value::Null),
+                }))
+            }
             "estimatesmartfee" => {
                 let out = self.get_json("/api/feerate", timeout)?;
                 let sat_per_vb = out

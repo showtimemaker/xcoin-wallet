@@ -409,7 +409,16 @@ pub fn wallet_header(blob: &[u8]) -> Result<Option<WalletHeader>, CoreError> {
 }
 
 pub fn detect_wallet_format(path: &Path) -> Result<WalletFormat, CoreError> {
-    let blob = fs::read(path).unwrap_or_default();
+    let blob = match fs::read(path) {
+        Ok(blob) => blob,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CoreError::Wallet(format!(
+                "no wallet at {}",
+                path.display()
+            )));
+        }
+        Err(error) => return Err(CoreError::Io(error)),
+    };
     if blob.starts_with(MMM5_MAGIC) {
         Ok(WalletFormat::Mmm5Card)
     } else if let Some(header) = wallet_header(&blob)? {
@@ -577,7 +586,12 @@ pub fn decode_mmm5_seed(
 }
 
 pub fn write_wallet_atomic(path: &Path, blob: &[u8]) -> Result<(), CoreError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    // `Path::new("wallet.mmm").parent()` is Some(""), and create_dir_all("")
+    // fails with ENOENT; treat an empty parent as the current directory.
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     #[cfg(unix)]
     let parent_exists = parent.exists();
     fs::create_dir_all(parent).map_err(CoreError::Io)?;
@@ -612,29 +626,13 @@ pub fn write_wallet_atomic(path: &Path, blob: &[u8]) -> Result<(), CoreError> {
     file.sync_all()?;
     drop(file);
 
-    match fs::hard_link(&temporary, path) {
-        Ok(_) => {
+    // rename() replaces an existing target atomically on the same filesystem,
+    // so in-place re-writes (`encrypt`) work as well as fresh creates.
+    match fs::rename(&temporary, path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
             let _ = fs::remove_file(&temporary);
-            Ok(())
-        }
-        Err(_) => {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-            {
-                Ok(mut file) => {
-                    file.write_all(blob)?;
-                    file.flush()?;
-                    file.sync_all()?;
-                    let _ = fs::remove_file(&temporary);
-                    Ok(())
-                }
-                Err(error) => {
-                    let _ = fs::remove_file(&temporary);
-                    Err(CoreError::Io(error))
-                }
-            }
+            Err(CoreError::Io(error))
         }
     }
 }
@@ -663,7 +661,19 @@ pub fn read_seed(path: &Path) -> Result<Zeroizing<Seed>, CoreError> {
         ));
     }
     let text = std::str::from_utf8(&blob)
-        .map_err(|_| CoreError::Wallet("wallet seed file is invalid".to_string()))?;
+        .map_err(|_| CoreError::Wallet("not a wallet file (unrecognized format)".to_string()))?;
+    let text = text.trim();
+    // A legacy plaintext wallet is just the 64-hex seed; anything that is not
+    // hex of a plausible seed length is not a wallet file at all.
+    let looks_like_seed = text.len() >= 64
+        && text.len() <= 128
+        && text.len() % 2 == 0
+        && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !looks_like_seed {
+        return Err(CoreError::Wallet(
+            "not a wallet file (unrecognized format)".to_string(),
+        ));
+    }
     let seed = Seed::from_hex(text)?;
     Ok(Zeroizing::new(seed))
 }
