@@ -391,7 +391,7 @@ pub fn estimate_transaction_size(input_count: usize, output_count: usize) -> (us
         + 4;
     let witness = 2 + WITNESS_PER_INPUT * input_count;
     let total = base + witness;
-    let vsize = (base * 4 + witness + 3) / 4;
+    let vsize = (base * 4 + witness).div_ceil(4);
     (total, vsize)
 }
 
@@ -424,7 +424,7 @@ fn estimate_signed_transaction_size(raw: &[u8], transaction: &Transaction) -> (u
         + 4;
     let total = raw.len();
     let witness = total.saturating_sub(base_no_witness);
-    let vsize = (base_no_witness * 3 + witness + 3) / 4;
+    let vsize = (base_no_witness * 3 + witness).div_ceil(4);
     (total, vsize)
 }
 

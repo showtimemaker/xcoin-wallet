@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, IsTerminal};
 #[cfg(unix)]
 use std::fs::File;
 #[cfg(unix)]
 use std::io::Read;
+use std::io::{self, IsTerminal};
 #[cfg(unix)]
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
@@ -15,11 +15,11 @@ use serde_json::{Value, json};
 use xcoin_wallet_core::{
     AccountIndex, AuthFileStore, CardAuthRecord, CardKeyStore, CardTransport, CoreError,
     ExplorerRpc, FeeRate, Network, NodeRpc, PcscTransport, PrevOut, RpcBackend, Satoshis, Seed,
-    Utxo, Wallet, WalletFormat, address_to_script_pubkey, build_unsigned_transaction, derive_address,
-    classify_maturity, decode_mmm4, decode_mmm5_cards, detect_wallet_format, encode_mmm1,
-    encode_mmm5, factory_reset_card, family_of, make_card_permanent, mmm5_parts, plan_payment,
-    plan_payment_fixed, provision_card, random_card_factor, read_card_factor, read_seed,
-    transaction_txid, write_wallet_atomic, xid_to_satoshis,
+    Utxo, Wallet, WalletFormat, address_to_script_pubkey, build_unsigned_transaction,
+    classify_maturity, decode_mmm4, decode_mmm5_cards, derive_address, detect_wallet_format,
+    encode_mmm1, encode_mmm5, factory_reset_card, family_of, make_card_permanent, mmm5_parts,
+    plan_payment, plan_payment_fixed, provision_card, random_card_factor, read_card_factor,
+    read_seed, transaction_txid, write_wallet_atomic, xid_to_satoshis,
 };
 
 const DEFAULT_MAX_FEE: &str = "0.10000000";
@@ -192,10 +192,16 @@ enum Command {
 
 #[derive(Args, Debug)]
 struct CreateArgs {
-    #[arg(long, help = "Deprecated; create no longer writes a wallet file, so it must print the seed")]
+    #[arg(
+        long,
+        help = "Deprecated; create no longer writes a wallet file, so it must print the seed"
+    )]
     no_reveal: bool,
 
-    #[arg(long, help = "Deprecated; create is always offline and accepted for compatibility")]
+    #[arg(
+        long,
+        help = "Deprecated; create is always offline and accepted for compatibility"
+    )]
     offline: bool,
 }
 
@@ -455,8 +461,8 @@ fn resolve_network(cli: &Cli) -> Result<Network, String> {
             None => None,
         }
     };
-    if explicit.is_some() {
-        return Ok(explicit.unwrap());
+    if let Some(network) = explicit {
+        return Ok(network);
     }
     if let Some(hrp) = cli.hrp.as_deref() {
         return match hrp {
@@ -675,19 +681,19 @@ fn open_wallet(cli: &Cli, path: &Path, network: Network) -> Result<Wallet, Strin
         WalletFormat::Mmm1 => open_plain_or_mmm1(cli, path, network),
         WalletFormat::Mmm2 => {
             let passphrase = read_passphrase(cli, "Card wallet passphrase: ")?;
-            let mut store = AuthFileStore::new(auth_directory());
+            let store = AuthFileStore::new(auth_directory());
             let transport = Box::new(PcscTransport::new().map_err(|error| error.to_string())?);
             let (factor, _record) =
-                read_card_factor(transport, &mut store).map_err(|error| error.to_string())?;
+                read_card_factor(transport, &store).map_err(|error| error.to_string())?;
             Wallet::open_mmm2(path, factor.as_bytes(), &passphrase, network)
                 .map_err(|error| error.to_string())
         }
         WalletFormat::Mmm5Card => {
             let passphrase = read_passphrase(cli, "Card wallet passphrase: ")?;
-            let mut store = Mmm5CardStore::new(path.to_path_buf(), passphrase.clone());
+            let store = Mmm5CardStore::new(path.to_path_buf(), passphrase.clone());
             let transport = Box::new(PcscTransport::new().map_err(|error| error.to_string())?);
             let (factor, _record) =
-                read_card_factor(transport, &mut store).map_err(|error| error.to_string())?;
+                read_card_factor(transport, &store).map_err(|error| error.to_string())?;
             Wallet::open_mmm5(path, factor.as_bytes(), &passphrase, network)
                 .map_err(|error| error.to_string())
         }
@@ -957,20 +963,15 @@ fn scan_wallet(
 }
 
 fn feerate_for(backend: &Backend) -> Result<FeeRate, String> {
-    match backend.call("estimatesmartfee", &[json!(6)], Duration::from_secs(60)) {
-        Ok(result) => {
-            if let Some(text) = result.get("feerate").and_then(Value::as_str) {
-                if let Ok(satoshis) = xid_to_satoshis(text) {
-                    if satoshis.0 > 0 {
-                        let sat_per_kvb = satoshis.0;
-                        return Ok(FeeRate {
-                            satoshis_per_kvb: sat_per_kvb,
-                        });
-                    }
-                }
-            }
-        }
-        Err(_) => {}
+    if let Ok(result) = backend.call("estimatesmartfee", &[json!(6)], Duration::from_secs(60))
+        && let Some(text) = result.get("feerate").and_then(Value::as_str)
+        && let Ok(satoshis) = xid_to_satoshis(text)
+        && satoshis.0 > 0
+    {
+        let sat_per_kvb = satoshis.0;
+        return Ok(FeeRate {
+            satoshis_per_kvb: sat_per_kvb,
+        });
     }
     Ok(FeeRate::sat_per_vb(1))
 }
@@ -989,7 +990,10 @@ fn colors_enabled() -> bool {
     if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
         return false;
     }
-    if std::env::var("TERM").map(|term| term == "dumb").unwrap_or(false) {
+    if std::env::var("TERM")
+        .map(|term| term == "dumb")
+        .unwrap_or(false)
+    {
         return false;
     }
     if let Ok(force) = std::env::var("XCOIN_COLOR") {
@@ -1030,8 +1034,12 @@ fn run_create(cli: &Cli, args: &CreateArgs) -> Result<(), String> {
     let network = resolve_network(cli)?;
     let seed = Seed::generate();
     let seed_hex = seed.to_hex();
-    let address = derive_address(&seed, &AccountIndex::new(0).map_err(|error| error.to_string())?, network)
-        .map_err(|error| error.to_string())?;
+    let address = derive_address(
+        &seed,
+        &AccountIndex::new(0).map_err(|error| error.to_string())?,
+        network,
+    )
+    .map_err(|error| error.to_string())?;
     let wallet_file = wallet_path(cli);
 
     let data = json!({
@@ -1074,7 +1082,10 @@ fn run_create(cli: &Cli, args: &CreateArgs) -> Result<(), String> {
             bold("Your Xcoin receiving address"),
             network.human_readable_part()
         );
-        println!("  {}", paint(BOLD_YELLOW, address.two_leaf_address.as_str()));
+        println!(
+            "  {}",
+            paint(BOLD_YELLOW, address.two_leaf_address.as_str())
+        );
         println!();
         println!(
             "  {}  {}",
@@ -1114,7 +1125,9 @@ fn run_create(cli: &Cli, args: &CreateArgs) -> Result<(), String> {
         );
         println!(
             "     {}",
-            dim("(only on an offline machine: printf '%s' '<seed>' > seed.txt && chmod 600 seed.txt)")
+            dim(
+                "(only on an offline machine: printf '%s' '<seed>' > seed.txt && chmod 600 seed.txt)"
+            )
         );
         println!(
             "  {}",
@@ -1471,10 +1484,9 @@ fn run_send(cli: &Cli, args: &SendArgs) -> Result<(), String> {
         .derive_address(&index)
         .map_err(|error| error.to_string())?;
     if !programmatic && io::stdin().is_terminal() {
-        let answer = rpassword::prompt_password(
-            "Type SEND to sign and broadcast (leave blank to cancel): ",
-        )
-        .map_err(|error| format!("cannot read confirmation: {error}"))?;
+        let answer =
+            rpassword::prompt_password("Type SEND to sign and broadcast (leave blank to cancel): ")
+                .map_err(|error| format!("cannot read confirmation: {error}"))?;
         if answer != "SEND" {
             return Err("cancelled".to_string());
         }
@@ -1575,7 +1587,10 @@ fn run_send(cli: &Cli, args: &SendArgs) -> Result<(), String> {
             if plan.len() > 1 {
                 println!(
                     "  {}",
-                    dim(&format!("--split: payment divided across {} transactions", plan.len()))
+                    dim(&format!(
+                        "--split: payment divided across {} transactions",
+                        plan.len()
+                    ))
                 );
             } else {
                 println!(
@@ -1685,14 +1700,14 @@ fn run_card_unlock(cli: &Cli, args: &CardUnlockArgs) -> Result<(), String> {
     let format = detect_wallet_format(&path).map_err(|error| error.to_string())?;
     let (factor, record) = match format {
         WalletFormat::Mmm2 => {
-            let mut store = AuthFileStore::new(auth_directory());
+            let store = AuthFileStore::new(auth_directory());
             let transport = Box::new(PcscTransport::new().map_err(|error| error.to_string())?);
-            read_card_factor(transport, &mut store).map_err(|error| error.to_string())?
+            read_card_factor(transport, &store).map_err(|error| error.to_string())?
         }
         WalletFormat::Mmm5Card => {
-            let mut store = Mmm5CardStore::new(path.clone(), passphrase.clone());
+            let store = Mmm5CardStore::new(path.clone(), passphrase.clone());
             let transport = Box::new(PcscTransport::new().map_err(|error| error.to_string())?);
-            read_card_factor(transport, &mut store).map_err(|error| error.to_string())?
+            read_card_factor(transport, &store).map_err(|error| error.to_string())?
         }
         _ => return Err(format!("{} is not a card-bound wallet", path.display())),
     };
@@ -1727,13 +1742,13 @@ fn run_card_info(cli: &Cli, args: &CardTimeoutArgs) -> Result<(), String> {
     let format = detect_wallet_format(&wallet_path(cli)).unwrap_or(WalletFormat::Unknown);
     let (factor, record) = if format == WalletFormat::Mmm5Card {
         let passphrase = read_passphrase(cli, "Card wallet passphrase: ")?;
-        let mut mmm5 = Mmm5CardStore::new(wallet_path(cli), passphrase);
+        let mmm5 = Mmm5CardStore::new(wallet_path(cli), passphrase);
         let transport = Box::new(PcscTransport::new().map_err(|error| error.to_string())?);
-        read_card_factor(transport, &mut mmm5).map_err(|error| error.to_string())?
+        read_card_factor(transport, &mmm5).map_err(|error| error.to_string())?
     } else {
-        let mut store = AuthFileStore::new(auth_directory());
+        let store = AuthFileStore::new(auth_directory());
         let transport = Box::new(PcscTransport::new().map_err(|error| error.to_string())?);
-        read_card_factor(transport, &mut store).map_err(|error| error.to_string())?
+        read_card_factor(transport, &store).map_err(|error| error.to_string())?
     };
     let family = family_of(factor.as_bytes()).map_err(|error| error.to_string())?;
     let data = json!({
@@ -1787,7 +1802,7 @@ fn run_card_reset(cli: &Cli, args: &CardResetArgs) -> Result<(), String> {
     }
     let data = json!({
         "reset_uid": record.uid,
-        "auth_moved_to": moved.exists().then(|| moved),
+        "auth_moved_to": moved.exists().then_some(moved),
     });
     if cli.json {
         print_json(&data)?;
@@ -1808,17 +1823,15 @@ fn run_card_list(cli: &Cli) -> Result<(), String> {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("card-") && name.ends_with(".auth"))
+                && let Ok(text) = fs::read_to_string(&path)
+                && let Ok(record) = serde_json::from_str::<CardAuthRecord>(&text)
             {
-                if let Ok(text) = fs::read_to_string(&path) {
-                    if let Ok(record) = serde_json::from_str::<CardAuthRecord>(&text) {
-                        rows.push(json!({
-                            "uid": record.uid,
-                            "family": record.family,
-                            "label": record.label,
-                            "created": record.created,
-                        }));
-                    }
-                }
+                rows.push(json!({
+                    "uid": record.uid,
+                    "family": record.family,
+                    "label": record.label,
+                    "created": record.created,
+                }));
             }
         }
     }
@@ -1849,7 +1862,7 @@ fn run_card_backup(cli: &Cli, args: &CardBackupArgs) -> Result<(), String> {
     let mut store = Mmm5CardStore::new(path, passphrase);
     let transport = Box::new(PcscTransport::new().map_err(|error| error.to_string())?);
     let (factor, record) =
-        read_card_factor(transport, &mut store).map_err(|error| error.to_string())?;
+        read_card_factor(transport, &store).map_err(|error| error.to_string())?;
     let family = family_of(factor.as_bytes()).map_err(|error| error.to_string())?;
     let blank = Box::new(PcscTransport::new().map_err(|error| error.to_string())?);
     let backup = provision_card(
@@ -1984,7 +1997,11 @@ fn run_wallets(cli: &Cli) -> Result<(), String> {
         println!("No wallets found.");
     } else {
         for row in rows {
-            let marker = if row["active"] == true { "  <- active wallet" } else { "" };
+            let marker = if row["active"] == true {
+                "  <- active wallet"
+            } else {
+                ""
+            };
             println!(
                 "{}  ({}){}{marker}",
                 row["file"].as_str().unwrap_or(""),

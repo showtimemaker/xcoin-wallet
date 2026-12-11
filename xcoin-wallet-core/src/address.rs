@@ -71,7 +71,6 @@ pub fn decode_bech32m_address(
             "mixed-case Bech32 addresses are invalid".to_string(),
         ));
     }
-    let lower = lower;
     let mut parts = lower.rsplitn(2, '1');
     let data = parts.next().unwrap_or_default();
     let hrp = parts.next().unwrap_or_default();
@@ -95,7 +94,7 @@ pub fn decode_bech32m_address(
             .ok_or_else(|| CoreError::InvalidAddress("invalid Bech32 character".to_string()))?;
         values.push(value as u8);
     }
-    if polymod(&[hrp_expand(&hrp), values.clone()].concat()) != 0x2bc830a3 {
+    if polymod(&[hrp_expand(hrp), values.clone()].concat()) != 0x2bc830a3 {
         return Err(CoreError::InvalidAddress(
             "invalid Bech32m checksum".to_string(),
         ));
@@ -145,9 +144,9 @@ fn polymod(values: &[u8]) -> u32 {
     for &value in values {
         let top = checksum >> 25;
         checksum = ((checksum & 0x1ff_ffff) << 5) ^ u32::from(value);
-        for i in 0..5 {
-            if ((top >> i) & 1) != 0 {
-                checksum ^= GENERATOR[i];
+        for (bit, generator) in GENERATOR.iter().enumerate() {
+            if ((top >> bit) & 1) != 0 {
+                checksum ^= *generator;
             }
         }
     }

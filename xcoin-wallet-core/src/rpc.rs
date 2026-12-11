@@ -184,12 +184,11 @@ impl RpcBackend for NodeRpc {
                 .and_then(Value::as_str)
                 .or_else(|| error.as_str())
                 .unwrap_or("unknown RPC error");
-            if method == "sendrawtransaction" {
-                if let Some(code) = error.get("code").and_then(Value::as_i64) {
-                    if matches!(code, -22 | -25 | -26 | -27) {
-                        return Err(CoreError::Rpc(format!("broadcast rejected: {message}")));
-                    }
-                }
+            if method == "sendrawtransaction"
+                && let Some(code) = error.get("code").and_then(Value::as_i64)
+                && matches!(code, -22 | -25 | -26 | -27)
+            {
+                return Err(CoreError::Rpc(format!("broadcast rejected: {message}")));
             }
             return Err(CoreError::Rpc(format!("RPC {method}: {message}")));
         }
@@ -241,8 +240,14 @@ impl ExplorerRpc {
             .unwrap_or_default();
         // Pass the mempool view through so `balance`/`utxos` can show unconfirmed
         // payments in and confirmed coins already being spent.
-        let pending_received = out.get("pending_received").cloned().unwrap_or(Value::Array(vec![]));
-        let pending_spent = out.get("pending_spent").cloned().unwrap_or(Value::Array(vec![]));
+        let pending_received = out
+            .get("pending_received")
+            .cloned()
+            .unwrap_or(Value::Array(vec![]));
+        let pending_spent = out
+            .get("pending_spent")
+            .cloned()
+            .unwrap_or(Value::Array(vec![]));
         Ok(json!({
             "height": height,
             "unspents": utxos,

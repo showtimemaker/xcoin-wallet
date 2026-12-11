@@ -49,9 +49,9 @@ impl AccountIndex {
     fn from_biguint(value: BigUint) -> Result<Self, CoreError> {
         let max = (BigUint::from(1u8) << 2048) - BigUint::from(1u8);
         if value > max {
-            return Err(CoreError::InvalidAccountIndex(format!(
-                "account index exceeds 2^256 - 1"
-            )));
+            return Err(CoreError::InvalidAccountIndex(
+                "account index exceeds 2^256 - 1".to_string(),
+            ));
         }
         Ok(AccountIndex { value })
     }

@@ -28,10 +28,10 @@ pub use error::CoreError;
 pub use rpc::{ExplorerRpc, NodeRpc, RpcBackend};
 pub use seed::Seed;
 pub use storage::{
-    MMM1_MAGIC, MMM2_MAGIC, MMM3_MAGIC, MMM4_MAGIC, MMM5_MAGIC, WalletFormat, decode_mmm1,
-    decode_mmm2, decode_mmm4, decode_mmm5_cards, decode_mmm5_seed, detect_wallet_format,
-    encode_mmm1, encode_mmm2, encode_mmm4, encode_mmm5, mmm2_family, mmm5_parts, read_seed,
-    write_wallet_atomic,
+    MMM1_MAGIC, MMM2_MAGIC, MMM3_MAGIC, MMM4_MAGIC, MMM5_MAGIC, Mmm5Parts, WalletFormat,
+    decode_mmm1, decode_mmm2, decode_mmm4, decode_mmm5_cards, decode_mmm5_seed,
+    detect_wallet_format, encode_mmm1, encode_mmm2, encode_mmm4, encode_mmm5, mmm2_family,
+    mmm5_parts, read_seed, write_wallet_atomic,
 };
 pub use transaction::{
     PrevOut, build_unsigned_transaction, signed_transaction_metadata, transaction_txid,

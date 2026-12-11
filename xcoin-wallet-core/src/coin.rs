@@ -89,7 +89,7 @@ impl FeeRate {
 pub fn fee_for(input_count: usize, output_count: usize, fee_rate: FeeRate) -> Satoshis {
     let (_, vsize) = estimate_transaction_size(input_count, output_count);
     let numerator = fee_rate.satoshis_per_kvb as u128 * vsize as u128;
-    let satoshis = ((numerator + 999) / 1_000) as u64;
+    let satoshis = numerator.div_ceil(1_000) as u64;
     Satoshis(satoshis)
 }
 
@@ -148,7 +148,7 @@ pub fn plan_payment(
     fee_rate: FeeRate,
 ) -> Result<Vec<PaymentPart>, CoreError> {
     let mut coins = mature.to_vec();
-    coins.sort_by(|left, right| right.amount.cmp(&left.amount));
+    coins.sort_by_key(|coin| std::cmp::Reverse(coin.amount));
     let mut remaining = amount;
     let mut position = 0usize;
     let cap = max_inputs();
@@ -195,7 +195,7 @@ pub fn plan_payment(
             ));
         }
         let fee = fee_for(selected.len(), 2, fee_rate);
-        let pay = total.checked_sub(fee.0).unwrap_or(0);
+        let pay = total.saturating_sub(fee.0);
         let pay = if pay < DUST_CHANGE_SAT {
             return Err(CoreError::Transaction(
                 "insufficient spendable funds for a consensus-sized output".to_string(),
@@ -226,7 +226,7 @@ pub fn plan_payment_fixed(
     fixed_fee: Satoshis,
 ) -> Result<Vec<PaymentPart>, CoreError> {
     let mut coins = mature.to_vec();
-    coins.sort_by(|left, right| right.amount.cmp(&left.amount));
+    coins.sort_by_key(|coin| std::cmp::Reverse(coin.amount));
     let mut selected = Vec::new();
     let mut total = 0u64;
     for coin in coins {

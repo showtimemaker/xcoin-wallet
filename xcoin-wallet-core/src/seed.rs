@@ -31,7 +31,7 @@ impl Seed {
 
     pub fn from_hex(hex: &str) -> Result<Self, CoreError> {
         let hex = hex.trim();
-        if hex.len() < 64 || hex.len() > 128 || hex.len() % 2 != 0 {
+        if hex.len() < 64 || hex.len() > 128 || !hex.len().is_multiple_of(2) {
             return Err(CoreError::InvalidSeed(
                 "seed hex must contain 32 to 64 bytes".to_string(),
             ));

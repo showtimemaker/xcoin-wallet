@@ -13,6 +13,24 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    name: Lint (fmt + clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
   build:
     name: ${{ matrix.os }}-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
@@ -78,6 +96,40 @@ jobs:
           binary="target/${{ matrix.target }}/release/xcoin-wallet-cli${{ matrix.exe_suffix }}"
           "$binary" --version
           "$binary" --help >/dev/null
+
+      - name: Offline functional regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="target/${{ matrix.target }}/release/xcoin-wallet-cli${{ matrix.exe_suffix }}"
+          ci_home="$(mktemp -d)"
+          work="$(mktemp -d)"
+          # Fixed test seed (32 bytes of 0xab); its index-0 address is a known
+          # vector asserted by the unit tests.
+          printf '%s' 'abababababababababababababababababababababababababababababababab' > "$work/seed.txt"
+
+          # restore -> address -> seed (wallet lifecycle, fully offline)
+          HOME="$ci_home" "$binary" --file "$work/w.mmm" restore --from-file "$work/seed.txt" --json > /dev/null
+          HOME="$ci_home" "$binary" --file "$work/w.mmm" address | grep -Eq '^[xt]a1r'
+          HOME="$ci_home" "$binary" --file "$work/w.mmm" --json seed | grep -q '"seed_disclosed": false'
+
+          # Regression: a bare relative --file path used to fail with ENOENT.
+          (cd "$work" && HOME="$ci_home" "$binary" --file rel.mmm restore --from-file seed.txt > /dev/null)
+
+          # Regression: tampering with a wallet file must be detected.
+          { head -c 50 "$work/w.mmm"; printf '\377'; tail -c +52 "$work/w.mmm"; } > "$work/tampered.mmm"
+          if HOME="$ci_home" "$binary" --file "$work/tampered.mmm" address 2>/dev/null; then
+            echo "::error::tampered wallet file was accepted"
+            exit 1
+          fi
+
+          # Regression: a non-wallet file must be rejected with a clear error.
+          printf 'hello world this is not a wallet' > "$work/junk.bin"
+          if HOME="$ci_home" "$binary" --file "$work/junk.bin" address 2>/dev/null; then
+            echo "::error::junk file was accepted as a wallet"
+            exit 1
+          fi
+          echo "offline functional regression: OK"
 
       - name: Upload CI artifact
         uses: actions/upload-artifact@v4

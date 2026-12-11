@@ -333,19 +333,19 @@ fn cmac(key: &[u8; 16], input: &[u8]) -> [u8; 16] {
     let k2 = dbl_aes_block(&k1);
     let mut padded: Vec<u8>;
     let mut last_key = &k1;
-    if input.len() > 0 && input.len() % 16 == 0 {
+    if !input.is_empty() && input.len().is_multiple_of(16) {
         padded = input.to_vec();
     } else {
         padded = input.to_vec();
         padded.push(0x80);
-        while padded.len() % 16 != 0 {
+        while !padded.len().is_multiple_of(16) {
             padded.push(0);
         }
         last_key = &k2;
     }
     if padded.is_empty() {
         padded = vec![0x80];
-        while padded.len() % 16 != 0 {
+        while !padded.len().is_multiple_of(16) {
             padded.push(0);
         }
         last_key = &k2;

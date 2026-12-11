@@ -548,9 +548,9 @@ fn polymod(values: &[u8]) -> u32 {
     for &value in values {
         let top = chk >> 25;
         chk = ((chk & 0x1ff_ffff) << 5) ^ u32::from(value);
-        for i in 0..5 {
-            if ((top >> i) & 1) != 0 {
-                chk ^= GENERATOR[i];
+        for (bit, generator) in GENERATOR.iter().enumerate() {
+            if ((top >> bit) & 1) != 0 {
+                chk ^= *generator;
             }
         }
     }
@@ -620,12 +620,12 @@ pub fn to_hex(bytes: &[u8]) -> String {
 }
 
 pub fn from_hex(hex: &str) -> Option<Vec<u8>> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     let mut output = Vec::with_capacity(hex.len() / 2);
     let bytes = hex.as_bytes();
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
         output.push((hi << 4) | lo);
@@ -647,7 +647,7 @@ mod tests {
     use super::*;
 
     fn ab_seed() -> Seed {
-        Seed::from_bytes(&vec![0xab; 32]).unwrap()
+        Seed::from_bytes(&[0xab; 32]).unwrap()
     }
 
     #[test]
@@ -670,7 +670,7 @@ mod tests {
         );
 
         let mut pq_script = vec![0x20];
-        pq_script.extend((1u8..=32).map(|value| value));
+        pq_script.extend(1u8..=32);
         pq_script.push(0xac);
         assert_eq!(
             to_hex(&v3_leaf_hash(0xc0, &pq_script)),

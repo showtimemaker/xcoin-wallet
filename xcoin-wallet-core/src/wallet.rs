@@ -219,7 +219,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("rekey.mmm");
         let seed = Seed::from_bytes(&[0xcd; 32]).unwrap();
-        Wallet::restore(&path, Seed::from_bytes(&[0xcd; 32]).unwrap(), "first", Network::Mainnet).unwrap();
+        Wallet::restore(
+            &path,
+            Seed::from_bytes(&[0xcd; 32]).unwrap(),
+            "first",
+            Network::Mainnet,
+        )
+        .unwrap();
 
         let blob = encode_mmm1(&seed, "second").unwrap();
         write_wallet_atomic(&path, &blob).unwrap();
@@ -240,12 +246,19 @@ mod tests {
         let result = (|| -> Result<(), CoreError> {
             let path = Path::new("relative-wallet.mmm");
             let seed = Seed::from_bytes(&[0xef; 32]).unwrap();
-            let wallet = Wallet::restore(path, Seed::from_bytes(&[0xef; 32]).unwrap(), "", Network::Mainnet)?;
-            assert!(wallet
-                .derive_address(&AccountIndex::new(0).unwrap())
-                .unwrap()
-                .two_leaf_address
-                .starts_with("xpa1r"));
+            let wallet = Wallet::restore(
+                path,
+                Seed::from_bytes(&[0xef; 32]).unwrap(),
+                "",
+                Network::Mainnet,
+            )?;
+            assert!(
+                wallet
+                    .derive_address(&AccountIndex::new(0).unwrap())
+                    .unwrap()
+                    .two_leaf_address
+                    .starts_with("xpa1r")
+            );
             // And a second write to the same relative path (in-place re-key).
             let blob = encode_mmm1(&seed, "p").unwrap();
             write_wallet_atomic(path, &blob)?;

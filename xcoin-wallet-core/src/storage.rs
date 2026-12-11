@@ -74,10 +74,10 @@ fn random_bytes(length: usize) -> Zeroizing<Vec<u8>> {
     Zeroizing::new(bytes)
 }
 
-fn derive_scrypt_keys(
-    secret: &[u8],
-    salt: &[u8],
-) -> Result<(Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>), CoreError> {
+/// A scrypt-derived key pair: (encryption key, HMAC tag key).
+type ScryptKeyPair = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
+
+fn derive_scrypt_keys(secret: &[u8], salt: &[u8]) -> Result<ScryptKeyPair, CoreError> {
     let params = ScryptParams::new(15, 8, 1, 64)
         .map_err(|_| CoreError::Wallet("failed to construct scrypt parameters".to_string()))?;
     let mut derived = Zeroizing::new([0u8; 64]);
@@ -481,7 +481,10 @@ pub fn decode_mmm4(blob: &[u8], secret: &[u8]) -> Result<Zeroizing<Seed>, CoreEr
     parse_wallet_payload(&payload)
 }
 
-pub fn mmm5_parts(blob: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), CoreError> {
+/// The three embedded parts of an MMM5 file: (family, a, b).
+pub type Mmm5Parts = (Vec<u8>, Vec<u8>, Vec<u8>);
+
+pub fn mmm5_parts(blob: &[u8]) -> Result<Mmm5Parts, CoreError> {
     if !blob.starts_with(MMM5_MAGIC) || blob.len() < 21 {
         return Err(CoreError::Wallet("corrupt MMM5 wallet file".to_string()));
     }
@@ -713,7 +716,7 @@ mod tests {
         );
         let restored = decode_mmm2(&blob, &factor, "pw").unwrap();
         assert_eq!(restored.as_slice(), seed.as_bytes());
-        assert!(decode_mmm2(&blob, &vec![0x43; 32], "pw").is_err());
+        assert!(decode_mmm2(&blob, &[0x43; 32], "pw").is_err());
     }
 
     #[test]
@@ -745,7 +748,7 @@ mod tests {
         assert_eq!(decoded_cards[0]["uid"], "010203");
         let restored = decode_mmm5_seed(&blob, &factor, "correct horse").unwrap();
         assert_eq!(restored.as_bytes(), seed.as_bytes());
-        assert!(decode_mmm5_seed(&blob, &vec![0x25; 32], "correct horse").is_err());
+        assert!(decode_mmm5_seed(&blob, &[0x25; 32], "correct horse").is_err());
     }
 
     #[test]
