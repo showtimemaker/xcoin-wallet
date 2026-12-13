@@ -39,6 +39,11 @@ A minimal, auditable **post-quantum** command-line wallet for xCoin (XID).
 
 ## Quick Start
 
+### Latest releases
+
+- **Latest CLI:** [github.com/showtimemaker/xcoin-wallet-cli](https://github.com/showtimemaker/xcoin-wallet-cli)
+- **Desktop app:** [github.com/showtimemaker/xcoin-wallet-desktop](https://github.com/showtimemaker/xcoin-wallet-desktop)
+
 ### Download from release
 
 Grab the binary for your platform from
